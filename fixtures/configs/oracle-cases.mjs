@@ -77,7 +77,7 @@ cases("sender-post-snapshot-nav-race", "fixed", undefined, {
   hook: "onBeforeRecipientReplay", navigateTo: "/settings", resetTestingHooks: true,
 });
 cases("redirect-multihop-blocked", "redirect-multihop-blocked", (config) => {
-  config.routePattern = "^/(?:issues|start|hop1)(?:\\?.*)?$";
+  config.routePattern = "^/(?:issues|start|hop1)(?:$|\\?.*$)";
   config.publicSafePolicy.allowPaths.push("/start", "/hop1");
 });
 cases("cred-runtime-login-blocked", "fixed", undefined, { runtimeUrl: "https://u:p@auth/login" });

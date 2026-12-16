@@ -4,6 +4,8 @@ import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { startFixtureServer } from "../fixtures/oracle-builds/server.mjs";
 import { oracleCases, fixtureConfig } from "../fixtures/configs/oracle-cases.mjs";
+import { createGuardedSenderContext } from "../packages/core/src/index.js";
+import { isGuardedSenderContext } from "../packages/core/src/senderContext.js";
 
 const all = ["#102", "#104", "#108", "#111", "#114", "#119", "#122"];
 const filtered = ["#104", "#108"];
@@ -17,6 +19,23 @@ beforeAll(async () => {
 afterAll(async () => {
   try { await browser?.close(); }
   finally { await server?.close(); }
+});
+
+test("vends guarded sender contexts with service workers blocked", async () => {
+  const sender = await createGuardedSenderContext(browser, {
+    serviceWorkers: "allow", viewport: { width: 800, height: 600 },
+  });
+  const ordinary = await browser.newContext();
+  try {
+    expect(isGuardedSenderContext(sender)).toBe(true);
+    expect(isGuardedSenderContext(ordinary)).toBe(false);
+    const page = await sender.newPage();
+    await page.goto(server.origin + "/VERSION");
+    expect(await page.evaluate(() => innerWidth)).toBe(800);
+    expect(await page.evaluate(async () => Boolean(await navigator.serviceWorker.register("/missing-worker.js")))).toBe(false);
+  } finally {
+    await Promise.all([sender.close(), ordinary.close()]);
+  }
 });
 
 test("serves the pin over localhost and releases both listeners", async () => {

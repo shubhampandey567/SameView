@@ -33,15 +33,18 @@ Chronological milestone slots. Keep future stages empty until their work is comp
 - Date: 2026-12-16
 - Model / effort: `[gpt-6.2-sol · medium]`
 - Evidence: The counterbalanced protocol, verified fixture result, and pre-code sample reports are recorded in [the maintainer check](../validation/week1-maintainer-check.md).
-- Gate: Both external maintainer comparisons and the committed Week 2 PR install are awaiting human execution. Task 2.3 remains open, and Task 3.1 remains gated.
+- Gate: The external maintainer comparisons and Week 2 PR install commitment remain pending human execution. Task 2.3 remains open.
+- Orchestrator authorization: On 2026-12-16 the user deferred the external maintainer trials in Task 2.3 to the human post-build launch checklist and explicitly authorized Stage 3 implementation to proceed immediately, starting with Task 3.1. The pending human evidence remains tracked in the maintainer check.
 
 ## Stage 3 — Mode A CLI, hardening, demo, and Mode B
-- Date: TBD
-- SHA: TBD
-- Model / effort: TBD
-- Escalation triggers: TBD
-- Rejected suggestions: TBD
-- Verification: TBD
+
+### Task 3.1 — Strict contracts and sanitized errors
+
+- Date: 2026-12-16
+- Commit: `feat(stage3): implement strict contracts, re2js policy, and sanitized errors (Task 3.1)`.
+- Decision: Proceed under the Task 2.3 deferral recorded above. Validate closed v1 contracts and output schemas from own data properties. Use the existing `re2js@2.11.0` pin with a pre-compilation syntax check and fail-closed input limits. Rebuild foreign errors from closed outcomes before exposing them.
+- Fixture compatibility: Rewrote the route expression in the multi-hop scenario config to preserve its accepted paths and queries under the nested-quantifier rule.
+- Verification: Observed failing Vitest regressions before implementing the boundaries and fixes. `npm test` passed all 87 tests, including the sandboxed Chromium sender-context check. `npm run typecheck` and `openspec validate "sameview-mvp" --strict --json` passed. Browser-target bundling of the public core entry point passed.
 
 ## Stage 4 — Export, CI evidence, and release gates
 - Date: TBD
