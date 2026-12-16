@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 import { expect, test, vi } from "vitest";
 import { fixtureConfig, oracleCases } from "../fixtures/configs/oracle-cases.mjs";
@@ -13,6 +14,84 @@ import { raceWithDeadline, DeadlineExpired } from "../packages/core/src/deadline
 import { Readable } from "node:stream";
 
 const run = promisify(execFile);
+
+test("offline demo verifies each pinned variant and reports its verdict, control and chip", async () => {
+  const { stdout, stderr } = await run(process.execPath, ["packages/cli/dist/index.js", "demo"], { timeout: 45_000 });
+  expect(stderr).toBe("");
+  const { variants } = JSON.parse(stdout);
+  expect(variants.map(({ id, report }: { id: string; report: api.PassReportV1 | api.MismatchReportV1 }) => [
+    id, report.verdict, report.controlDiffs.map(control => control.recipientValue),
+    report.idDiff.recipientIds, report.idDiff.orderMismatch,
+    Object.hasOwn(report, "reloadDiagnostic") ? report.reloadDiagnostic : null,
+  ])).toEqual([
+    ["demo-fixed", "PASS", ["priya", "Priya"], ["#104", "#108"], false, null],
+    ["demo-broken", "MISMATCH", ["anyone", "Anyone"], ["#102", "#104", "#108", "#111", "#114", "#119", "#122"], false, null],
+    ["demo-deceptive-substitute", "MISMATCH", ["priya", "Priya"], ["#104", "#119"], false, null],
+    ["order-swap", "MISMATCH", ["priya", "Priya"], ["#108", "#104"], true, null],
+    ["storage-illusion", "MISMATCH", ["anyone", "Anyone"], ["#102", "#104", "#108", "#111", "#114", "#119", "#122"], false,
+      { reloadVerdict: "PASS", storageIllusionSuspected: true }],
+  ]);
+}, 50_000);
+
+test.each(["crash", "timeout"])("offline demo suppresses child %s stderr and confirms descendant exit", async behavior => {
+  const directory = await mkdtemp(join(tmpdir(), "sameview-demo-"));
+  const pidFile = join(directory, "child.pid");
+  const preload = join(directory, "inject-worker.mjs");
+  const nestedWorker = `
+    const { spawn } = require("node:child_process");
+    const { writeFileSync } = require("node:fs");
+    process.stdin.resume();
+    process.stdin.once("end", () => {
+      const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
+        detached: true, stdio: "ignore", windowsHide: true,
+      });
+      writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+      child.unref();
+      setInterval(() => {}, 1000);
+    });
+  `;
+  const workerUrl = new URL("../packages/core/dist/replay.js", import.meta.url).href;
+  const script = `
+    import { existsSync } from "node:fs";
+    import { encodeReplayFrame, readReplayFrame, runReplayWorker } from ${JSON.stringify(workerUrl)};
+    await readReplayFrame(process.stdin);
+    process.stderr.write("offline-demo-private-stderr");
+    const nested = runReplayWorker(["-e", ${JSON.stringify(nestedWorker)}], encodeReplayFrame(null), 60000);
+    if (${JSON.stringify(behavior)} === "crash") {
+      const crash = setInterval(() => {
+        if (existsSync(${JSON.stringify(pidFile)})) process.exit(42);
+      }, 10);
+      await nested.finally(() => clearInterval(crash));
+    } else {
+      await nested;
+    }
+  `;
+  let pid: number | undefined;
+  try {
+    await writeFile(preload, `
+      import childProcess from "node:child_process";
+      import { syncBuiltinESMExports } from "node:module";
+      const spawn = childProcess.spawn;
+      childProcess.spawn = (command, args, options) => args[1]?.endsWith("demoWorker.js")
+        ? spawn(command, [args[0], "--input-type=module", "-e", ${JSON.stringify(script)}], options)
+        : spawn(command, args, options);
+      syncBuiltinESMExports();
+    `);
+    const result = await run(process.execPath, ["--import", pathToFileURL(preload).href, "packages/cli/dist/index.js", "demo"], { timeout: 52_000 })
+      .then(value => ({ ...value, code: 0 }), error => error as { stdout: string; stderr: string; code: number });
+    expect(result.code).toBe(2);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toMatchObject({ verdict: "INCOMPLETE", reasonCode: "navigation_failed" });
+    pid = Number(await readFile(pidFile, "utf8"));
+    expect(() => process.kill(pid!, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+  } finally {
+    pid ??= Number(await readFile(pidFile, "utf8").catch(() => ""));
+    if (pid) {
+      try { process.kill(pid, "SIGKILL"); } catch { /* Already exited. */ }
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 55_000);
 
 test.each([
   ["demo-fixed", 0, "PASS", [], [], false],
@@ -56,7 +135,8 @@ test("sameview check blocks a cross-origin redirect during recipient replay", as
         stderr: "",
         stdout: expect.stringContaining('"reasonCode":"wrong_route"'),
       });
-    expect(server.requests.map(({ path }) => path)).toEqual(expect.arrayContaining(["/start", "/hop1"]));
+    expect(server.requests.filter(({ path }) => path === "/start" || path === "/hop1")
+      .map(({ path, status }) => [path, status])).toEqual([["/start", 302], ["/hop1", 302]]);
     expect(server.secondRequests).toEqual([]);
   } finally {
     await Promise.all([server.close(), rm(directory, { recursive: true, force: true })]);
@@ -218,6 +298,24 @@ test.each(["crash", "timeout"])("sanitizes replay subprocess %s output", async b
   await expect(result).rejects.toMatchObject({ reasonCode: "navigation_failed" });
   await expect(result).rejects.not.toThrow("replay-stderr-sentinel");
 });
+
+test("nested replay workers retain the outer supervisor's process scope", async () => {
+  const workerUrl = new URL("../packages/core/dist/replay.js", import.meta.url).href;
+  const { encodeReplayFrame, runReplayWorker } = await import("../packages/core/dist/replay.js");
+  const outer = `
+    const { encodeReplayFrame, readReplayFrame, runReplayWorker } = await import(${JSON.stringify(workerUrl)});
+    await readReplayFrame(process.stdin);
+    const parentScope = process.env.SAMEVIEW_CHILD_RUN_ID;
+    const inner = \`
+      const { encodeReplayFrame, readReplayFrame } = await import(${JSON.stringify(workerUrl)});
+      await readReplayFrame(process.stdin);
+      process.stdout.write(encodeReplayFrame(process.env.SAMEVIEW_CHILD_RUN_ID));
+    \`;
+    const childScope = await runReplayWorker(["--input-type=module", "-e", inner], encodeReplayFrame(null), 3000);
+    process.stdout.write(encodeReplayFrame(childScope.startsWith(parentScope + ":")));
+  `;
+  await expect(runReplayWorker(["--input-type=module", "-e", outer], encodeReplayFrame(null), 5_000)).resolves.toBe(true);
+}, 8_000);
 
 test.each(["crash", "timeout", "invalid IPC", "abort"])("confirms replay descendants exit after %s", async behavior => {
   const { encodeReplayFrame, runReplayWorker } = await import("../packages/core/dist/replay.js");

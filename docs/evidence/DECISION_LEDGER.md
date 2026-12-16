@@ -55,6 +55,15 @@ Chronological milestone slots. Keep future stages empty until their work is comp
 - Cold consumer: Installed the packed core and CLI tarballs in a separate temporary project. `demo-fixed` passed (exit 0), `demo-broken` reported 2 to 7 rows (exit 1), and `demo-deceptive-substitute` reported missing `#108` and extra `#119` at 2 to 2 rows (exit 1).
 - Verification limits: Hosted GitHub Actions and macOS were outside the available verification environment. The Linux dependency audit reported existing Vitest development-dependency advisories and found zero production advisories.
 
+### Task 3.3 — Page ownership, guarded reload, and offline demo
+
+- Date: 2026-12-16
+- Commit: `feat(stage3): add diagnoseStorageIllusion, 5-variant sameview demo, and reload tests (Task 3.3b)`.
+- Reload decision: Keep the sender page under the same exclusive owner through the secondary check. Bind the observed reload to one requested navigation, one started navigation, and the first document request for that loader. Check closure and navigation drift before classifying a correlated transport failure. Preserve the primary `MISMATCH` and flag a storage illusion only when the replacement snapshot matches. [Chrome DevTools Page protocol](https://github.com/ChromeDevTools/devtools-protocol/blob/master/pdl/domains/Page.pdl#L1316)
+- Offline demo decision: Bundle fixture version `1.0.0` and the canonical contract with the CLI. The authorized five-variant list specifies `order-swap` for the fourth case. Decision 1 lists `deceptive-unfiltered` in that slot. The demo checks the select, chip label, verdict, ordered result IDs, diff and reload field for each case. Only `storage-illusion` enables the reload diagnostic.
+- Verification: Observed failing tests before implementing the reload, demo, final frame-tree veto and nested worker process attribution. On Windows, `npm run typecheck`, `npm test` (177 tests), `npx playwright test` (36 tests), and strict OpenSpec validation passed. The two-hop 302 test observed both canonical redirects and zero second-origin requests. Demo crash and timeout tests confirmed nested descendant exit and empty stderr.
+- Cold consumer: Installed both packed tarballs offline into a separate temporary consumer and ran `sameview demo` successfully against its bundled fixtures.
+
 ## Stage 4 — Export, CI evidence, and release gates
 - Date: TBD
 - SHA: TBD

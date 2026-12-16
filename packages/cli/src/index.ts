@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { checkShareable, createGuardedSenderContext, incompleteReport, parseShareableContract,
   toSanitizedOutcomeError, type FidelityReportV1 } from "sameview";
+import { demo } from "./demo.js";
 
 async function check(path: string): Promise<FidelityReportV1> {
   let input: unknown;
@@ -28,6 +29,8 @@ async function check(path: string): Promise<FidelityReportV1> {
 }
 
 const [command, path, ...args] = process.argv.slice(2);
-const report = command === "check" && path && args.length === 0 ? await check(path) : incompleteReport("invalid_contract");
-console.log(JSON.stringify({ ...report, cliReportStatus: "none", cliExportStatus: "none" }));
+const isDemo = command === "demo" && path === undefined;
+const report = isDemo ? await demo()
+  : command === "check" && path && args.length === 0 ? await check(path) : incompleteReport("invalid_contract");
+console.log(JSON.stringify(isDemo ? report : { ...report, cliReportStatus: "none", cliExportStatus: "none" }));
 process.exitCode = report.verdict === "PASS" ? 0 : report.verdict === "MISMATCH" ? 1 : 2;

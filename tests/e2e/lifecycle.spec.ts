@@ -4,6 +4,28 @@ import { resetTestingHooks, withTestingHooks } from "sameview/testing";
 import { fixtureConfig } from "../../fixtures/configs/oracle-cases.mjs";
 import { startFixtureServer } from "../../fixtures/oracle-builds/server.mjs";
 
+test("closing the tab during a real reload keeps the primary mismatch report", async ({ page }) => {
+  const server = await startFixtureServer({ port: 0, build: "reload-page-closed" });
+  try {
+    const contract = fixtureConfig("reload-page-closed", server.origin);
+    await page.goto(server.origin + "/issues");
+    const previousCommitToken = await api.captureCommitToken(page, contract);
+    await page.getByTestId("assignee-select").selectOption("priya");
+    const diagnostic = expect(api.expectShareable(page, contract, { previousCommitToken, diagnoseStorageIllusion: true }))
+      .rejects.toMatchObject({
+        report: { verdict: "MISMATCH", reloadDiagnostic: {
+          reloadVerdict: "INCOMPLETE", reloadReason: "page_closed", storageIllusionSuspected: false,
+        } },
+      });
+    await Promise.all([
+      diagnostic,
+      expect(page.getByTestId("queue-root")).toHaveAttribute("data-reload-pending", "true").then(() => page.close()),
+    ]);
+  } finally {
+    await server.close();
+  }
+});
+
 test("reset keeps the outer testing scope locked until the callback exits", async () => {
   await withTestingHooks({}, async () => {
     resetTestingHooks();

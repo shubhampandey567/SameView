@@ -47,6 +47,137 @@ function deferred() {
 const initial = (page: Page, contract = fixtureConfig("demo-fixed", server.origin)) =>
   api.expectShareable(page, contract, { transitionMode: "initial-load" });
 
+test.each([
+  ["storage-illusion", { reloadVerdict: "PASS", storageIllusionSuspected: true }],
+  ["broken", { reloadVerdict: "MISMATCH", storageIllusionSuspected: false }],
+  ["order-swap", { reloadVerdict: "MISMATCH", storageIllusionSuspected: false }],
+  ["reload-dataset-drift", { reloadVerdict: "INCOMPLETE", reloadReason: "dataset_revision_changed", storageIllusionSuspected: false }],
+] as const)("diagnoses the real %s replacement document", async (variant, reloadDiagnostic) => {
+  const { page, context } = await caller();
+  const contract = fixtureConfig("demo-fixed", server.origin);
+  try {
+    await page.goto(server.origin + "/issues?mode=" + variant);
+    const previousCommitToken = await api.captureCommitToken(page, contract);
+    await page.getByTestId("assignee-select").selectOption("priya");
+    await expect(api.expectShareable(page, contract, {
+      previousCommitToken, diagnoseStorageIllusion: true,
+    })).rejects.toMatchObject({ report: { verdict: "MISMATCH", reloadDiagnostic } });
+  } finally {
+    await context.close();
+  }
+}, 20_000);
+
+test("rejects a reload if the final frame tree shows the original document", async () => {
+  const { page, sessions, context } = await caller();
+  const contract = fixtureConfig("demo-fixed", server.origin);
+  try {
+    await page.goto(server.origin + "/issues?mode=broken");
+    const previousCommitToken = await api.captureCommitToken(page, contract);
+    await page.getByTestId("assignee-select").selectOption("priya");
+    const [core] = sessions as [CDPSession, CDPSession];
+    const original = await core.send("Page.getFrameTree");
+    const check = withTestingHooks({ onBeforeRecipientReplay: async () => {
+      const send = core.send.bind(core);
+      let checksAfterSnapshot = 0;
+      let sawReplacementSnapshot = false;
+      vi.spyOn(core, "send").mockImplementation(async (method, params) => {
+        if (method === "Page.getFrameTree" && sawReplacementSnapshot && ++checksAfterSnapshot === 2) return original;
+        const result = await send(method, params);
+        if (method === "Runtime.evaluate" && (result as { result?: { value?: { snapshot?: unknown } } })
+          .result?.value?.snapshot) sawReplacementSnapshot = true;
+        return result;
+      });
+    } }, () => api.expectShareable(page, contract, { previousCommitToken, diagnoseStorageIllusion: true }));
+    await expect(check).rejects.toMatchObject({ report: {
+      verdict: "MISMATCH", reloadDiagnostic: { reloadVerdict: "INCOMPLETE", reloadReason: "wrong_route", storageIllusionSuspected: false },
+    } });
+  } finally {
+    await context.close();
+  }
+}, 20_000);
+
+test.each([
+  ["closed before evaluation", "page_closed"],
+  ["closed during evaluation", "page_closed"],
+  ["closed before initiation", "page_closed"],
+  ["closed after initiation", "page_closed"],
+  ["missing reload request", "wrong_route"],
+  ["wrong requested URL", "wrong_route"],
+  ["duplicate reload", "wrong_route"],
+  ["duplicate reload start", "wrong_route"],
+  ["pre-bind document buffer overflow", "wrong_route"],
+  ["pre-bind document failure", "navigation_failed"],
+  ["second request ID cannot replace the first", "navigation_failed"],
+  ["competing navigation after document failure", "wrong_route"],
+  ["subresource failure with the same ID", "wrong_route"],
+  ["blocked Fetch after document failure", "wrong_route"],
+] as const)("reload classifies %s", async (scenario, reloadReason) => {
+  const { page, sessions, context } = await caller();
+  const contract = fixtureConfig("demo-fixed", server.origin);
+  contract.readiness.timeoutMs = 750;
+  const closed = new Error("Target page, context or browser has been closed");
+  try {
+    await page.goto(server.origin + "/issues?mode=broken");
+    const previousCommitToken = await api.captureCommitToken(page, contract);
+    await page.getByTestId("assignee-select").selectOption("priya");
+    const [core, network] = sessions as [CDPSession, CDPSession];
+    const { frameTree: { frame: { id: frameId } } } = await core.send("Page.getFrameTree");
+    const check = withTestingHooks({ onBeforeRecipientReplay: async ({ settledUrl }) => {
+      const send = core.send.bind(core);
+      let triggered = false;
+      let onBarrier: (() => void) | undefined;
+      vi.spyOn(core, "send").mockImplementation(async (method, params) => {
+        if (method === "Page.getFrameTree" && (scenario === "closed before evaluation" ||
+          (triggered && (scenario === "closed before initiation" || scenario === "closed after initiation")))) throw closed;
+        if (method === "Page.getFrameTree" && onBarrier) {
+          const deliver = onBarrier;
+          onBarrier = undefined;
+          deliver();
+        }
+        if (method !== "Runtime.evaluate" || !(params as { expression?: string }).expression?.includes("location.reload()")) {
+          return send(method, params);
+        }
+        if (scenario === "closed during evaluation") throw closed;
+        triggered = true;
+        if (scenario === "closed before initiation") return { result: { type: "string", value: "triggered" } };
+        const loaderId = "reload-loader";
+        const requestId = "reload-request";
+        const request = { frameId, loaderId, requestId, type: "Document", request: { url: settledUrl } };
+        const requestNav = { frameId, disposition: "currentTab", reason: "reload",
+          url: scenario === "wrong requested URL" ? settledUrl + "&different=1" : settledUrl };
+        const start = { frameId, loaderId, navigationType: "reload", url: settledUrl };
+        emit(network, "Network.requestWillBeSent", request);
+        if (scenario === "pre-bind document buffer overflow") {
+          for (let index = 1; index <= 64; index++) emit(network, "Network.requestWillBeSent", request);
+        }
+        if (scenario === "second request ID cannot replace the first") {
+          emit(network, "Network.requestWillBeSent", { ...request, requestId: "second-request" });
+        }
+        if (scenario.includes("failure") || scenario === "closed after initiation" ||
+            scenario === "second request ID cannot replace the first") emit(network, "Network.loadingFailed", {
+          requestId, type: scenario.startsWith("subresource") ? "Script" : "Document", errorText: "net::ERR_FAILED",
+        });
+        if (scenario !== "missing reload request") emit(core, "Page.frameRequestedNavigation", requestNav);
+        emit(core, "Page.frameStartedNavigating", start);
+        if (scenario === "duplicate reload") emit(core, "Page.frameRequestedNavigation", requestNav);
+        if (scenario === "duplicate reload start") emit(core, "Page.frameStartedNavigating", start);
+        if (scenario.startsWith("competing")) onBarrier = () => emit(core, "Page.frameStartedNavigating", {
+          ...start, navigationType: "differentDocument", loaderId: "foreign-loader",
+        });
+        if (scenario.startsWith("blocked Fetch")) onBarrier = () => emit(network, "Fetch.requestPaused", {
+          frameId, requestId: "fetch-request", resourceType: "Document", request: { url: server.secondOrigin + "/steal" },
+        });
+        return { result: { type: "string", value: "triggered" } };
+      });
+    } }, () => api.expectShareable(page, contract, { previousCommitToken, diagnoseStorageIllusion: true }));
+    await expect(check).rejects.toMatchObject({ report: {
+      verdict: "MISMATCH", reloadDiagnostic: { reloadVerdict: "INCOMPLETE", reloadReason, storageIllusionSuspected: false },
+    } });
+  } finally {
+    await context.close();
+  }
+}, 20_000);
+
 test("retirement rejects stale arming and identity stamping without changing live fields", async () => {
   const { page, sessions, context } = await caller();
   const contract = fixtureConfig("demo-fixed", server.origin);
@@ -546,7 +677,7 @@ test.each([false, true])("classifies canceled Document with superseding commit %
         { frameId, loaderId: frameTree.frame.loaderId, navigationType: "differentDocument", url: page.url() });
       emit(core, "Page.frameNavigated", { frame: frameTree.frame });
     }
-    emit(fetch, "Network.loadingFailed", { requestId, canceled: true });
+    emit(fetch, "Network.loadingFailed", { requestId, type: "Document", canceled: true });
     await page.getByTestId("commit-token").evaluate(node => { node.textContent = "new-commit"; });
     const outcome = expect(api.expectShareable(page, contract, { previousCommitToken: token }));
     if (superseded) await outcome.resolves.toMatchObject({ verdict: "PASS" });

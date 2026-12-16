@@ -47,7 +47,9 @@ export async function readReplayFrame(stream: Readable): Promise<unknown> {
 export async function runReplayWorker(args: string[], request: Buffer, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
   if (signal?.aborted) throw toSanitizedOutcomeError(undefined, "page_closed");
   const deadline = performance.now() + timeoutMs;
-  const env: NodeJS.ProcessEnv = { ...process.env, SAMEVIEW_CHILD_RUN_ID: randomUUID() };
+  // A demo worker can start its own replay worker. Preserve the containing supervisor's scope.
+  const parentRun = process.env.SAMEVIEW_CHILD_RUN_ID;
+  const env: NodeJS.ProcessEnv = { ...process.env, SAMEVIEW_CHILD_RUN_ID: parentRun ? parentRun + ":" + randomUUID() : randomUUID() };
   delete env.NODE_OPTIONS;
   let job: ReturnType<typeof createReplayJob> | undefined;
   const child = spawn(process.execPath, [fileURLToPath(new URL("./replaySupervisor.js", import.meta.url)), ...args], {

@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { CDPSession, Frame, Page } from "playwright";
 import { DeadlineExpired, isTargetClosedError, raceWithDeadline } from "./deadline.js";
 import { invalidContract, toSanitizedOutcomeError, type IncompleteReason } from "./errors.js";
@@ -9,6 +10,7 @@ import type { ShareableContract } from "./contract.js";
 
 import { isolatedWorldScript, worldName } from "./isolatedWorld.js";
 import { takeTeardownFault } from "./testing.js";
+import { ReloadNavigation } from "./reloadNavigation.js";
 
 const teardownTimeoutMs = 1_000;
 const idleAttributionTimeoutMs = 250;
@@ -102,6 +104,7 @@ export class PageGuard {
   private liveMainFrameLoaderId = "";
   private isolatedUniqueContextId = "";
   private generation = 0;
+  private reloadNavigation: ReloadNavigation | null = null;
 
   private constructor(readonly page: Page) {
     page.once("close", () => {
@@ -268,6 +271,7 @@ export class PageGuard {
     this.listenForFrames(core);
     core.on("Page.frameStartedNavigating", event => this.onFrameEvent(() => {
       if (event.frameId !== this.mainFrameId) return;
+      this.reloadNavigation?.startedNavigation(event.navigationType, event.url, event.loaderId);
       const navigation = this.pendingMainFrameLoaders.get(event.loaderId) ??
         this.pendingSameDocNavIds.get(event.loaderId) ?? { seq: ++this.navEventSeq };
       navigation.url = event.url;
@@ -281,6 +285,7 @@ export class PageGuard {
     }));
     core.on("Page.frameNavigated", ({ frame }) => this.onFrameEvent(() => {
       if (frame.id !== this.mainFrameId) return;
+      this.reloadNavigation?.committedNavigation(frame.loaderId);
       this.generation++;
       if (this.activeFetchMode === "active" && this.activeFetchOwner) {
         if (this.owner.bootstrapNavigationPending) this.owner.bootstrapNavigationPending = false;
@@ -302,6 +307,7 @@ export class PageGuard {
     }));
     core.on("Page.navigatedWithinDocument", event => this.onFrameEvent(() => {
       if (event.frameId !== this.mainFrameId) return;
+      this.reloadNavigation?.markDrift();
       this.setLiveUrl(event.url);
       const match = [...this.pendingSameDocNavIds.values()].find(nav => nav.url === event.url);
       if (match) {
@@ -311,7 +317,9 @@ export class PageGuard {
       }
     }));
     core.on("Page.frameRequestedNavigation", event => this.onFrameEvent(() => {
-      if (event.frameId !== this.mainFrameId || event.disposition !== "currentTab") return;
+      if (event.frameId !== this.mainFrameId) return;
+      this.reloadNavigation?.requestedNavigation(event.reason, event.url, event.disposition);
+      if (event.disposition !== "currentTab") return;
       this.overlappingStartupNavRequested ||= this.pendingStartupNavSeq !== null;
       this.pendingStartupNavSeq = ++this.navEventSeq;
       this.startupNavClearCandidate = null;
@@ -386,6 +394,7 @@ export class PageGuard {
     fetchSession.once("close", () => this.sessionClosed());
     fetchSession.on("Network.requestWillBeSent", event => {
       if (event.frameId !== this.mainFrameId || event.type !== "Document") return;
+      this.reloadNavigation?.documentRequested(event.loaderId, event.requestId);
       if (this.activeFetchMode === "idle_passthrough" && !this.retiredLoaderIds.has(event.loaderId) &&
           !this.retiredDocumentNetworkIds.has(event.requestId)) {
         this.postTeardownNetworkToLoaderId.set(event.requestId, event.loaderId);
@@ -407,6 +416,8 @@ export class PageGuard {
     });
     fetchSession.on("Network.loadingFinished", ({ requestId }) => { this.finishRequest(requestId); });
     fetchSession.on("Network.loadingFailed", event => {
+      if (event.type !== "Document") return;
+      this.reloadNavigation?.documentLoadingFailed(event.requestId);
       const meta = this.finishRequest(event.requestId);
       if (!meta) return;
       const superseded = meta.superseded ||
@@ -620,6 +631,7 @@ export class PageGuard {
       this.closed(error);
       if (currentPause()) {
         if (mode === "idle_passthrough") this.quarantine();
+        else if (this.reloadNavigation) this.latches.blockedHopReason ??= "wrong_route";
         else if (owner) owner.actionWindowLatches.fetchErrorReason ??= owner.actionWindowLatches.blockedHopReason ?? "navigation_failed";
       }
       await fail().catch(() => {});
@@ -779,7 +791,8 @@ export class PageGuard {
   }
 
   boundary(href = this.liveMainFrameUrl): IncompleteReason | null {
-    if (this.closed()) return "page_closed";
+    const reloadReason = this.reloadFailure();
+    if (reloadReason) return reloadReason;
     if (this.invalidServiceWorker || this.pageTaintedUnrecoverable) return "invalid_contract";
     try {
       assertGuardedPage(this.page);
@@ -791,7 +804,7 @@ export class PageGuard {
     const { phase, baseOrigin, routePolicy } = this.owner;
     const wrongBoundary = phase === "setup" ? "invalid_contract" : "wrong_route";
     if (/^https?:/i.test(href) && boundedHttpUrl(href)?.origin !== baseOrigin) return wrongBoundary;
-    if (fetchErrorReason) return fetchErrorReason;
+    if (fetchErrorReason && !this.reloadNavigation) return fetchErrorReason;
     if (!boundedHttpUrl(href)) return wrongBoundary;
     if (loginLatchTriggered || routePolicy(href) === "access_required") return "access_required";
     return routePolicy(href);
@@ -839,6 +852,86 @@ export class PageGuard {
       epoch: this.owner.epoch };
   }
 
+  private reloadFailure(loader = this.liveMainFrameLoaderId): IncompleteReason | null {
+    if (this.closed()) return "page_closed";
+    const reload = this.reloadNavigation;
+    return reload?.reason(this.latches.blockedHopReason === "wrong_route", this.liveMainFrameLoaderId, loader) ?? null;
+  }
+
+  async withReload<T extends { href: string }>(accepted: ReturnType<PageGuard["stamp"]>, href: string, docId: string, deadline: number,
+    readReplacement: () => Promise<T>): Promise<T> {
+    let reloadTabClosed = this.page.isClosed();
+    const onClose = () => { reloadTabClosed = true; };
+    this.page.on("close", onClose);
+    const navigation = new ReloadNavigation(href, accepted.loader);
+    let committed = false;
+    let frameLoader = accepted.loader;
+    const failure = () => reloadTabClosed ? "page_closed" : this.reloadFailure(frameLoader);
+    const requireClear = () => {
+      const reason = failure();
+      if (reason) throw toSanitizedOutcomeError(undefined, reason);
+    };
+    try {
+      requireClear();
+      const { frame: before } = await this.flush(deadline);
+      requireClear();
+      const live = this.stamp();
+      if (this.navigationPending() || live.generation !== accepted.generation || live.context !== accepted.context ||
+          live.loader !== accepted.loader || before.loaderId !== accepted.loader ||
+          this.liveMainFrameUrl !== href || before.url + (before.urlFragment ?? "") !== href) {
+        throw toSanitizedOutcomeError(undefined, "wrong_route");
+      }
+      const boundary = this.boundary();
+      if (boundary) throw toSanitizedOutcomeError(undefined, boundary);
+      this.runtime(deadline);
+      this.reloadNavigation = navigation;
+      const result = await this.evaluate<string>(`(() => {
+        const state = sameviewDocument.identity();
+        if (state.ownerEpoch !== ${accepted.epoch} || state.docId !== ${JSON.stringify(docId)} ||
+            location.href !== ${JSON.stringify(href)}) return "pre_trigger_drift";
+        window.location.reload();
+        return "triggered";
+      })()`, deadline, accepted.context);
+      if (result !== "triggered") throw toSanitizedOutcomeError(undefined, "wrong_route");
+      navigation.didTrigger();
+      while (performance.now() < deadline) {
+        const { frame } = await this.flush(deadline);
+        frameLoader = frame.loaderId;
+        requireClear();
+        if (navigation.matchesCommit(frameLoader) && frameLoader === this.liveMainFrameLoaderId) {
+          committed = true;
+          this.confirmCurrentDocument();
+          const snapshot = await readReplacement();
+          const { frame: after } = await this.flush(deadline);
+          frameLoader = after.loaderId;
+          if (!navigation.matchesCommit(frameLoader) || this.liveMainFrameLoaderId !== frameLoader ||
+              after.url + (after.urlFragment ?? "") !== snapshot.href || this.liveMainFrameUrl !== snapshot.href) {
+            navigation.markDrift();
+          }
+          requireClear();
+          return snapshot;
+        }
+        await sleep(Math.min(20, Math.max(0, deadline - performance.now())));
+      }
+      throw toSanitizedOutcomeError(undefined, "wrong_route");
+    } catch (error) {
+      if (!this.closed(error) && !reloadTabClosed && this.reloadNavigation && performance.now() < deadline) {
+        try {
+          const { frame } = await this.flush(deadline);
+          frameLoader = frame.loaderId;
+        } catch (flushError) {
+          this.closed(flushError);
+        }
+      }
+      const reason = failure();
+      throw reason ? toSanitizedOutcomeError(undefined, reason)
+        : toSanitizedOutcomeError(error, committed ? "readiness_timeout" : "wrong_route");
+    } finally {
+      this.reloadNavigation = null;
+      this.page.off("close", onClose);
+    }
+  }
+
   async evaluate<T>(expression: string, deadline: number, context = this.isolatedUniqueContextId): Promise<T> {
     if (!context) throw new Error("Isolated world context is unavailable");
     const response = await raceWithDeadline(this.coreSession!.send("Runtime.evaluate", {
@@ -882,7 +975,7 @@ export class PageGuard {
     const { frame } = await this.flush(deadline);
     if (this.closed()) throw toSanitizedOutcomeError(undefined, "page_closed");
     const committedHref = frame.url + (frame.urlFragment ?? "");
-    const reason = this.boundary(committedHref) ?? this.boundary();
+    const reason = this.reloadFailure(frame.loaderId) ?? this.boundary(committedHref) ?? this.boundary();
     if (reason) throw toSanitizedOutcomeError(undefined, reason);
     return performance.now() < deadline && !this.navigationPending() &&
       this.generation === stamp.generation && this.isolatedUniqueContextId === stamp.context &&

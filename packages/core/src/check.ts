@@ -3,7 +3,7 @@ import type { Page } from "playwright";
 import { compareIds } from "./compare.js";
 import {
   parseExpectShareableOptions, parseShareableContract, type ControlDiff, type ExpectShareableOptions,
-  type FidelityReportV1, type IncompleteReportV1, type PassReportV1, type ShareableContract,
+  type FidelityReportV1, type IncompleteReportV1, type PassReportV1, type ReloadDiagnostic, type ShareableContract,
 } from "./contract.js";
 import { attachOutcomeReport, invalidContract, toSanitizedOutcomeError, type IncompleteReason } from "./errors.js";
 import { DeadlineExpired } from "./deadline.js";
@@ -171,6 +171,24 @@ export async function cleanupShareableMonitor(page: Page): Promise<void> {
   await PageGuard.cleanup(page);
 }
 
+async function diagnoseStorageIllusion(guard: PageGuard, contract: ShareableContract, sender: Snapshot,
+  stamp: ReturnType<PageGuard["stamp"]>): Promise<ReloadDiagnostic> {
+  const incomplete = (reloadReason: IncompleteReason): ReloadDiagnostic =>
+    ({ reloadVerdict: "INCOMPLETE", reloadReason, storageIllusionSuspected: false });
+  const deadline = phaseDeadline(contract);
+  try {
+    const replacement = await guard.withReload(stamp, sender.href, sender.docId, deadline,
+      () => snapshotModeA(guard, contract, deadline));
+    if (replacement.datasetRevision !== sender.datasetRevision) return incomplete("dataset_revision_changed");
+    return isDeepStrictEqual(sender.controls, replacement.controls) && isDeepStrictEqual(sender.ids, replacement.ids)
+      ? { reloadVerdict: "PASS", storageIllusionSuspected: true }
+      : { reloadVerdict: "MISMATCH", storageIllusionSuspected: false };
+  } catch (error) {
+    const clean = toSanitizedOutcomeError(error);
+    return incomplete(clean.verdict === "INCOMPLETE" ? clean.reasonCode : "wrong_route");
+  }
+}
+
 export async function expectShareable(page: Page, input: ShareableContract, opts: ExpectShareableOptions): Promise<PassReportV1> {
   const contract = parseShareableContract(input);
   const options = parseExpectShareableOptions(opts);
@@ -179,10 +197,14 @@ export async function expectShareable(page: Page, input: ShareableContract, opts
     options.previousCommitToken === undefined ? {} : { previousToken: options.previousCommitToken });
   return withRetirement(guard, contract, async provenance => {
     await validateBrowserSelectors(guard, contract, deadline);
-    const sender = await snapshotModeA(guard, contract, deadline,
-      options.previousCommitToken === undefined ? {} : { previousToken: options.previousCommitToken });
+    let acceptedStamp!: ReturnType<PageGuard["stamp"]>;
+    const sender = await snapshotModeA(guard, contract, deadline, {
+      ...(options.previousCommitToken !== undefined && { previousToken: options.previousCommitToken }),
+      onAccepted: stamp => { acceptedStamp = stamp; },
+    });
     const report = await compareReplay(guard, contract, sender, provenance);
     if (report.verdict === "MISMATCH") {
+      if (options.diagnoseStorageIllusion) report.reloadDiagnostic = await diagnoseStorageIllusion(guard, contract, sender, acceptedStamp);
       const error = toSanitizedOutcomeError({ verdict: "MISMATCH" });
       if (error.verdict === "MISMATCH") attachOutcomeReport(error, report);
       throw error;

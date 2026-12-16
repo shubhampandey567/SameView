@@ -201,7 +201,7 @@ async function readSnapshot(guard: PageGuard, contract: ShareableContract, conte
 }
 
 export async function snapshotModeA(guard: PageGuard, contract: ShareableContract, deadline: number,
-  options: { baseline?: boolean; previousToken?: string } = {}): Promise<Snapshot> {
+  options: { baseline?: boolean; previousToken?: string; onAccepted?: (stamp: ReturnType<PageGuard["stamp"]>) => void } = {}): Promise<Snapshot> {
   let candidate: { read: Read; stamp: ReturnType<PageGuard["stamp"]>; baselinePendingSeq: number } | undefined;
   const usesAsyncLocators = snapshotDescriptors(contract).some(descriptor => descriptor?.kind === "label" || descriptor?.kind === "role");
   let revisionUnstable = false;
@@ -234,7 +234,10 @@ export async function snapshotModeA(guard: PageGuard, contract: ShareableContrac
           candidate = undefined;
         } else {
           const { snapshot, reason } = result;
-          if (snapshot && snapshot.token !== options.previousToken) return snapshot;
+          if (snapshot && snapshot.token !== options.previousToken) {
+            options.onAccepted?.(stamp);
+            return snapshot;
+          }
           candidate = { read: result, stamp, baselinePendingSeq: result.pendingSeq };
           if (reason === "invalid_result_identifiers" || reason === "unexpected_empty_results" || reason === "invalid_contract") {
             throw toSanitizedOutcomeError(undefined, reason);

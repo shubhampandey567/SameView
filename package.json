@@ -5,7 +5,7 @@
   "engines": { "node": ">=20" },
   "workspaces": ["packages/core", "packages/cli", "apps/demo", "fixtures"],
   "scripts": {
-    "build": "tsc -p packages/core && tsc -p packages/cli",
+    "build": "tsc -p packages/core && tsc -p packages/cli && node packages/cli/bundle-demo.mjs",
     "pretest": "npm run build",
     "test": "vitest run",
     "typecheck": "npm run build && tsc --noEmit"

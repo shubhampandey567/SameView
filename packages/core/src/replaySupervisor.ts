@@ -6,8 +6,10 @@ import koffi from "koffi";
 
 const linux = process.platform === "linux";
 const windows = process.platform === "win32";
-const runId = process.env.SAMEVIEW_CHILD_RUN_ID!;
-const marker = "SAMEVIEW_CHILD_RUN_ID=" + runId;
+const runId = process.env.SAMEVIEW_CHILD_RUN_ID?.split(":").at(-1);
+const markerPrefix = "SAMEVIEW_CHILD_RUN_ID=";
+const ownsProcess = (entry: string) => Boolean(runId && entry.startsWith(markerPrefix) &&
+  entry.slice(markerPrefix.length).split(":").includes(runId));
 const readChildren = async () => (await readFile(`/proc/self/task/${process.pid}/children`, "utf8"))
   .trim().split(/\s+/).filter(Boolean).map(Number);
 
@@ -17,7 +19,7 @@ async function markedPids(): Promise<number[]> {
     const matches = await Promise.all(entries.map(async entry => {
       if (Number(entry) === process.pid) return 0;
       const env = await readFile(`/proc/${entry}/environ`, "utf8").catch(() => "");
-      return env.split("\0").includes(marker) ? Number(entry) : 0;
+      return env.split("\0").some(ownsProcess) ? Number(entry) : 0;
     }));
     return matches.filter(Boolean);
   }
@@ -26,7 +28,7 @@ async function markedPids(): Promise<number[]> {
   });
   return stdout.split("\n").flatMap(line => {
     const pid = Number(line.trim().split(/\s+/, 1)[0]);
-    return pid && pid !== process.pid && line.split(/\s+/).includes(marker) ? [pid] : [];
+    return pid && pid !== process.pid && line.split(/\s+/).some(ownsProcess) ? [pid] : [];
   });
 }
 
