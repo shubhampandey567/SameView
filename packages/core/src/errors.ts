@@ -1,4 +1,6 @@
 
+import type { IncompleteReportV1, MismatchReportV1 } from "./contract.js";
+
 export const incompleteReasons = [
   "invalid_contract",
   "readiness_timeout",
@@ -22,6 +24,8 @@ export type IncompleteReason = (typeof incompleteReasons)[number];
 
 const reasonCodes: ReadonlySet<unknown> = new Set(incompleteReasons);
 const sanitizedByCore = new WeakSet<object>();
+const incompleteReports = new WeakMap<SameViewIncompleteError, IncompleteReportV1>();
+const mismatchReports = new WeakMap<SameViewAssertionError, MismatchReportV1>();
 
 export class SameViewIncompleteError extends Error {
   readonly verdict = "INCOMPLETE";
@@ -34,8 +38,23 @@ export class SameViewIncompleteError extends Error {
     this.reasonCode = safeReason;
   }
 
+  get report(): IncompleteReportV1 | undefined { return structuredClone(incompleteReports.get(this)); }
+
   get sanitizedByCore(): boolean {
     return sanitizedByCore.has(this);
+  }
+}
+
+export function attachOutcomeReport(error: SameViewIncompleteError, report: IncompleteReportV1): void;
+export function attachOutcomeReport(error: SameViewAssertionError, report: MismatchReportV1): void;
+export function attachOutcomeReport(error: SameViewIncompleteError | SameViewAssertionError,
+  report: IncompleteReportV1 | MismatchReportV1): void {
+  if (!sanitizedByCore.has(error)) return;
+  if (error.verdict === "INCOMPLETE" && report.verdict === "INCOMPLETE" && !incompleteReports.has(error)) {
+    incompleteReports.set(error, report);
+  }
+  if (error.verdict === "MISMATCH" && report.verdict === "MISMATCH" && !mismatchReports.has(error)) {
+    mismatchReports.set(error, report);
   }
 }
 
@@ -46,6 +65,8 @@ export class SameViewAssertionError extends Error {
     super("SameView found a fidelity mismatch.");
     this.name = "SameViewAssertionError";
   }
+
+  get report(): MismatchReportV1 | undefined { return structuredClone(mismatchReports.get(this)); }
 
   get sanitizedByCore(): boolean {
     return sanitizedByCore.has(this);

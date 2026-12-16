@@ -5,7 +5,8 @@ import type { ControlValue, LocatorDescriptor, ShareableContract } from "./contr
 import { DeadlineExpired, raceWithDeadline } from "./deadline.js";
 import { invalidContract, toSanitizedOutcomeError, type IncompleteReason } from "./errors.js";
 import type { PageGuard } from "./pageGuard.js";
-import { getTestingHooks } from "./testing.js";
+import { takeModeAEvalDelay } from "./testing.js";
+import { inBrowserMatches } from "./isolatedWorld.js";
 
 export type Snapshot = {
   href: string;
@@ -16,33 +17,17 @@ export type Snapshot = {
   ids: string[];
 };
 
-export function modeAContract(contract: ShareableContract): ShareableContract {
-  const descriptors = [
-    contract.results.container, contract.results.row, contract.results.emptyMarkerLocator,
-    ...contract.controls.flatMap(control => [control.locator, control.itemLocator]),
-  ];
-  if (!contract.readiness.commitTokenLocator ||
-      descriptors.some(locator => locator?.kind === "role" || locator?.kind === "label")) throw invalidContract();
-  return contract;
+function snapshotDescriptors(contract: ShareableContract) {
+  return [contract.results.container, contract.results.row, contract.results.emptyMarkerLocator,
+    ...contract.controls.flatMap(control => [control.locator, control.itemLocator])];
 }
 
 export const phaseDeadline = (contract: ShareableContract) => performance.now() + (contract.readiness.timeoutMs ?? 5_000);
 
-function inBrowserMatches(locator: LocatorDescriptor, root: Document | Element = document): Element[] {
-  if (locator.kind !== "css" && locator.kind !== "testId") return [];
-  const nodes = root.querySelectorAll(locator.kind === "css" ? locator.selector : "[data-testid]");
-  return Array.from(nodes).filter(element => element !== root && root.contains(element) &&
-    element.getRootNode() === document &&
-    (locator.kind !== "testId" || element.getAttribute("data-testid") === locator.value) &&
-    getComputedStyle(element).visibility === "visible" &&
-    element.getBoundingClientRect().width > 0 && element.getBoundingClientRect().height > 0);
-}
-
 export async function validateBrowserSelectors(guard: PageGuard, contract: ShareableContract, deadline: number): Promise<void> {
   const descriptors = [
     contract.readiness.locator, contract.readiness.commitTokenLocator, contract.datasetRevision?.locator,
-    contract.results.container, contract.results.row, contract.results.emptyMarkerLocator,
-    ...contract.controls.flatMap(control => [control.locator, control.itemLocator]),
+    contract.readiness.revisionLocator, ...snapshotDescriptors(contract),
   ];
   const css = descriptors.flatMap(locator => locator?.kind === "css" ? [locator.selector] : []);
   if (css.length && !await guard.evaluate<boolean>(`(() => {
@@ -51,54 +36,86 @@ export async function validateBrowserSelectors(guard: PageGuard, contract: Share
   })()`, deadline)) throw invalidContract();
 }
 
-type Read = { href: string; snapshot?: Snapshot; reason?: IncompleteReason };
+type FailingTarget = {
+  descriptor: LocatorDescriptor;
+  expectedPredicate: "count_eq_1" | "container_present" | "nonblank_text";
+};
+type BrowserIdentity = { docId: string; ownerEpoch: number; pendingSeq: number; token: string };
+type Tuple = BrowserIdentity & {
+  href: string; readinessCount: number; settledMatches: boolean; revisionCount: number;
+  revisionText: string; revisionPending: boolean;
+};
+type Read = Tuple & { snapshot?: Snapshot; reason?: IncompleteReason; failingTarget?: FailingTarget };
 
-function readDocument(contract: ShareableContract, docId: string, baseline: boolean,
-  matches: typeof inBrowserMatches): Read {
-  const href = location.href;
-  const cardinality = (nodes: Element[], missing: IncompleteReason = "missing_locator") =>
-    ({ href, reason: nodes.length > 1 ? "ambiguous_locator" as const : missing });
+function readTuple(contract: ShareableContract, identity: BrowserIdentity, matches: typeof inBrowserMatches): Tuple {
   const readiness = matches(contract.readiness.locator);
-  if (readiness.length !== 1) return cardinality(readiness);
   const { name, equals } = contract.readiness.settledAttribute;
-  if (readiness[0]!.getAttribute(name) !== equals) return { href, reason: "readiness_timeout" };
-  const tokens = matches(contract.readiness.commitTokenLocator!);
-  const token = tokens[0]?.textContent?.trim();
-  if (tokens.length !== 1 || !token) return cardinality(tokens);
-  const snapshot: Snapshot = { href, docId, token, datasetRevision: null, controls: {}, ids: [] };
-  if (baseline) return { href, snapshot };
+  const revision = contract.readiness.revisionLocator;
+  const revisions = revision ? matches(revision) : [];
+  const revisionText = revisions[0]?.textContent?.trim() ?? "";
+  return {
+    ...identity, href: location.href, readinessCount: readiness.length,
+    settledMatches: readiness.length === 1 && readiness[0]!.getAttribute(name) === equals,
+    revisionCount: revisions.length, revisionText,
+    revisionPending: revisionText.startsWith(contract.readiness.pendingRevisionPrefix ?? "pending:"),
+  };
+}
+
+function readDocument(contract: ShareableContract, state: Tuple, baseline: boolean,
+  matches: typeof inBrowserMatches, pre: Tuple | null): Read {
+  const cardinality = (descriptor: LocatorDescriptor, count: number, expectedPredicate: FailingTarget["expectedPredicate"]): Read =>
+    ({ ...state, failingTarget: { descriptor, expectedPredicate },
+      reason: count > 1 ? "ambiguous_locator" : expectedPredicate === "container_present" ? "missing_route_container" : "missing_locator" });
+  const { readiness } = contract;
+  if (pre && (Object.keys(pre) as (keyof Tuple)[]).some(key => pre[key] !== state[key])) {
+    return { ...state, reason: "unstable_render_revision" };
+  }
+  if (state.revisionPending) return { ...state, reason: "unstable_render_revision" };
+  if (state.readinessCount !== 1) return cardinality(readiness.locator, state.readinessCount, "count_eq_1");
+  if (!state.settledMatches) return { ...state, reason: "readiness_timeout" };
+  if (readiness.revisionLocator && (state.revisionCount !== 1 || !state.revisionText)) {
+    return cardinality(readiness.revisionLocator, state.revisionCount, "nonblank_text");
+  }
+  let token = state.token;
+  if (readiness.commitTokenLocator) {
+    const tokens = matches(readiness.commitTokenLocator);
+    token = tokens[0]?.textContent?.trim() ?? "";
+    if (tokens.length !== 1 || !token) return cardinality(readiness.commitTokenLocator, tokens.length, "nonblank_text");
+  }
+  const snapshot: Snapshot = { href: state.href, docId: state.docId, token, datasetRevision: null, controls: {}, ids: [] };
+  if (baseline) return { ...state, snapshot };
 
   const containers = matches(contract.results.container);
-  if (containers.length !== 1) return cardinality(containers, "missing_route_container");
+  if (containers.length !== 1) return cardinality(contract.results.container, containers.length, "container_present");
   if (contract.datasetRevision) {
     const revisions = matches(contract.datasetRevision.locator);
     const revision = revisions[0]?.textContent?.trim();
-    if (revisions.length !== 1 || !revision) return cardinality(revisions);
+    if (revisions.length !== 1 || !revision) return cardinality(contract.datasetRevision.locator, revisions.length, "nonblank_text");
     snapshot.datasetRevision = revision;
   }
 
   const controls: Array<[string, ControlValue]> = [];
   for (const control of contract.controls) {
     const elements = matches(control.locator);
-    if (elements.length !== 1) return cardinality(elements);
+    if (elements.length !== 1) return cardinality(control.locator, elements.length, "count_eq_1");
     const element = elements[0]!;
     let value: ControlValue;
     switch (control.type) {
       case "input":
-        if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)) return { href, reason: "invalid_contract" };
+        if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)) return { ...state, reason: "invalid_contract" };
         value = element.value;
         break;
       case "select":
-        if (!(element instanceof HTMLSelectElement)) return { href, reason: "invalid_contract" };
+        if (!(element instanceof HTMLSelectElement)) return { ...state, reason: "invalid_contract" };
         value = element.value;
         break;
       case "checkbox":
-        if (!(element instanceof HTMLInputElement) || element.type !== "checkbox") return { href, reason: "invalid_contract" };
+        if (!(element instanceof HTMLInputElement) || element.type !== "checkbox") return { ...state, reason: "invalid_contract" };
         value = element.checked;
         break;
       case "chip": {
         const raw = element.getAttribute(control.attribute);
-        if (raw === null) return { href, reason: "missing_locator" };
+        if (raw === null) return { ...state, reason: "missing_locator" };
         value = raw.trim();
         break;
       }
@@ -119,58 +136,146 @@ function readDocument(contract: ShareableContract, docId: string, baseline: bool
     (idAttribute === "text" ? node.textContent : node.getAttribute(idAttribute))?.trim() ?? "");
   const emptyMarkers = emptyMarkerLocator ? matches(emptyMarkerLocator, container).length : 0;
   if (ids.some(id => !id) || new Set(ids).size !== ids.length || (ids.length && emptyMarkers) || emptyMarkers > 1) {
-    return { href, reason: "invalid_result_identifiers" };
+    return { ...state, reason: "invalid_result_identifiers" };
   }
-  if (ids.length === 0 && (!allowEmpty || !emptyMarkers)) return { href, reason: "unexpected_empty_results" };
+  if (ids.length === 0 && (!allowEmpty || !emptyMarkers)) return { ...state, reason: "unexpected_empty_results" };
   snapshot.ids = ids;
-  return { href, snapshot };
+  return { ...state, snapshot };
+}
+
+async function resolveAsyncSelectors(guard: PageGuard, descriptors: LocatorDescriptor[], deadline: number) {
+  const selectors = new Map<string, string>();
+  for (const descriptor of descriptors) {
+    const key = JSON.stringify(descriptor);
+    if (selectors.has(key) || (descriptor.kind !== "role" && descriptor.kind !== "label")) continue;
+    const locator = descriptor.kind === "role"
+      ? guard.page.getByRole(descriptor.role, {
+        ...(descriptor.name !== undefined && { name: descriptor.name }),
+        ...(descriptor.exact !== undefined && { exact: descriptor.exact }),
+      })
+      : guard.page.getByLabel(descriptor.value, { ...(descriptor.exact !== undefined && { exact: descriptor.exact }) });
+    const paths = await raceWithDeadline(locator.evaluateAll(nodes => nodes.flatMap(node => {
+      if (!document.contains(node) || node.getRootNode() !== document) return [];
+      const path: string[] = [];
+      for (let cursor = node; cursor.parentElement; cursor = cursor.parentElement) {
+        path.unshift(":nth-child(" + (Array.from(cursor.parentElement.children).indexOf(cursor) + 1) + ")");
+      }
+      return [[":root", ...path].join(" > ")];
+    })), deadline);
+    selectors.set(key, paths.join(","));
+  }
+  return Object.fromEntries(selectors);
+}
+
+async function readSnapshot(guard: PageGuard, contract: ShareableContract, context: string, deadline: number,
+  baseline: boolean, target?: FailingTarget): Promise<Read> {
+  const tuple = `(${readTuple.toString()})(
+    ${JSON.stringify(contract)}, sameviewDocument.identity(), ${inBrowserMatches.toString()})`;
+  const pre = contract.readiness.revisionLocator ? await guard.evaluate<Tuple>(tuple, deadline, context) : null;
+  const selectors = pre?.settledMatches && pre.revisionCount === 1 && pre.revisionText && !pre.revisionPending && !baseline
+    ? await resolveAsyncSelectors(guard, target ? [target.descriptor] : snapshotDescriptors(contract).filter(
+      (descriptor): descriptor is LocatorDescriptor => descriptor !== undefined), deadline)
+    : {};
+  return guard.evaluate<Read>(`(() => {
+    const state = ${tuple};
+    const sync = ${inBrowserMatches.toString()};
+    const selections = ${JSON.stringify(selectors)};
+    const matches = (descriptor, root = document) => {
+      if (descriptor.kind === "css" || descriptor.kind === "testId") return sync(descriptor, root);
+      const selector = selections[JSON.stringify(descriptor)];
+      return selector ? sync({kind: "css", selector}).filter(el => el !== root && root.contains(el)) : [];
+    };
+    const pre = ${JSON.stringify(pre)};
+    const target = ${JSON.stringify(target ?? null)};
+    if (!target) return (${readDocument.toString()})(${JSON.stringify(contract)}, state, ${baseline}, matches, pre);
+    if (pre && Object.keys(pre).some(key => pre[key] !== state[key])) return { ...state, reason: "unstable_render_revision" };
+    if (state.revisionPending) return { ...state, reason: "unstable_render_revision" };
+    if (target.expectedPredicate !== "count_eq_1" && !state.settledMatches) return state;
+    const elements = matches(target.descriptor);
+    if (elements.length > 1) return { ...state, reason: "ambiguous_locator" };
+    if (!elements.length || (target.expectedPredicate === "nonblank_text" && !elements[0].textContent?.trim())) {
+      return { ...state, reason: target.expectedPredicate === "container_present" ? "missing_route_container" : "missing_locator" };
+    }
+    return state;
+  })()`, deadline, context);
 }
 
 export async function snapshotModeA(guard: PageGuard, contract: ShareableContract, deadline: number,
   options: { baseline?: boolean; previousToken?: string } = {}): Promise<Snapshot> {
-  let terminalReason: IncompleteReason = "readiness_timeout";
-  let terminalStamp: ReturnType<PageGuard["stamp"]> | undefined;
-  let callIndex = 0;
-  const delay = getTestingHooks()?.modeAEvalDelayOnce;
+  let candidate: { read: Read; stamp: ReturnType<PageGuard["stamp"]>; baselinePendingSeq: number } | undefined;
+  const usesAsyncLocators = snapshotDescriptors(contract).some(descriptor => descriptor?.kind === "label" || descriptor?.kind === "role");
+  let revisionUnstable = false;
+  let pendingContext = "";
+  let pendingSeq = 0;
   while (performance.now() < deadline) {
     const boundary = guard.boundary();
     if (boundary) throw toSanitizedOutcomeError(undefined, boundary);
     const stamp = guard.stamp();
     try {
-      const docId = await guard.ensureDocumentIdentity(deadline, stamp.context);
-      let read = guard.evaluate<Read>(
-        `(${readDocument.toString()})(${JSON.stringify(contract)}, sameviewDocument.identity(),
-          ${options.baseline === true}, ${inBrowserMatches.toString()})`, deadline, stamp.context);
-      if (!options.baseline && delay?.callIndex === ++callIndex) {
+      const docId = await guard.ensureDocumentIdentity(deadline, stamp.context, contract);
+      let read = readSnapshot(guard, contract, stamp.context, deadline, options.baseline === true);
+      const delay = !usesAsyncLocators && !options.baseline ? takeModeAEvalDelay() : undefined;
+      if (delay) {
         read = read.then(async value => {
-          await sleep(delay.delayMs);
+          await sleep(delay.delayMs, undefined, { ref: false });
           if (delay.settleBehavior === "reject") throw new Error("Delayed evaluation rejected");
           return value;
         });
       }
       const result = await raceWithDeadline(read, deadline);
-      if (await guard.promotable(result.href, stamp, deadline) && performance.now() < deadline) {
-        const { snapshot, reason } = result;
-        if (snapshot?.docId === docId && snapshot.token !== options.previousToken) return snapshot;
-        terminalReason = reason ?? "readiness_timeout";
-        terminalStamp = stamp;
-        if (reason === "invalid_result_identifiers" || reason === "unexpected_empty_results" || reason === "invalid_contract") {
-          throw toSanitizedOutcomeError(undefined, reason);
+      if (result.docId === docId && result.ownerEpoch === stamp.epoch && await guard.promotable(result.href, stamp, deadline) &&
+          performance.now() < deadline) {
+        const changedPending = stamp.context === pendingContext && result.pendingSeq !== pendingSeq;
+        pendingContext = stamp.context;
+        pendingSeq = result.pendingSeq;
+        revisionUnstable = result.reason === "unstable_render_revision" || changedPending;
+        guard.confirmCurrentDocument();
+        if (revisionUnstable) {
+          candidate = undefined;
+        } else {
+          const { snapshot, reason } = result;
+          if (snapshot && snapshot.token !== options.previousToken) return snapshot;
+          candidate = { read: result, stamp, baselinePendingSeq: result.pendingSeq };
+          if (reason === "invalid_result_identifiers" || reason === "unexpected_empty_results" || reason === "invalid_contract") {
+            throw toSanitizedOutcomeError(undefined, reason);
+          }
         }
       }
     } catch (error) {
       if (guard.closed(error)) throw toSanitizedOutcomeError(undefined, "page_closed");
       const clean = toSanitizedOutcomeError(error);
-      if (clean.sanitizedByCore && error === clean) throw clean;
+      if (error === clean) throw clean;
       if (error instanceof DeadlineExpired) break;
-      if (stamp.context && guard.stamp().context === stamp.context) throw clean;
+      if (guard.stamp().generation !== stamp.generation) candidate = undefined;
     }
     await sleep(Math.min(20, Math.max(0, deadline - performance.now())));
   }
-  const stamp = guard.stamp();
-  const reason = terminalStamp?.context === stamp.context && terminalStamp?.generation === stamp.generation
-    ? terminalReason : "readiness_timeout";
-  throw toSanitizedOutcomeError(undefined, guard.boundary() ?? reason);
+  let reason: IncompleteReason | undefined;
+  const live = guard.stamp();
+  if (candidate?.stamp.context !== live.context || candidate.stamp.generation !== live.generation) candidate = undefined;
+  if (candidate?.read.failingTarget) {
+    const probeDeadline = performance.now() + 200;
+    try {
+      const probe = await readSnapshot(guard, contract, candidate.stamp.context, probeDeadline,
+        options.baseline === true, candidate.read.failingTarget);
+      if (await guard.promotable(probe.href, candidate.stamp, probeDeadline) && probe.docId === candidate.read.docId &&
+          probe.ownerEpoch === candidate.stamp.epoch && probe.href === candidate.read.href) {
+        revisionUnstable ||= probe.pendingSeq !== candidate.baselinePendingSeq || probe.revisionPending ||
+          probe.reason === "unstable_render_revision";
+        if (!revisionUnstable && probe.revisionText === candidate.read.revisionText) reason = probe.reason;
+      }
+    } catch (error) {
+      if (guard.closed(error)) throw toSanitizedOutcomeError(undefined, "page_closed");
+      if (error === toSanitizedOutcomeError(error)) throw error;
+    } finally {
+      const boundary = guard.boundary();
+      if (boundary) throw toSanitizedOutcomeError(undefined, boundary);
+    }
+  } else if (candidate) {
+    reason = candidate.read.reason;
+  }
+  throw toSanitizedOutcomeError(undefined, guard.boundary() ?? reason ??
+    (revisionUnstable || guard.sawDocumentTear ? "unstable_render_revision" : "readiness_timeout"));
 }
 
 export async function runSetup(guard: PageGuard, contract: ShareableContract, deadline: number): Promise<void> {

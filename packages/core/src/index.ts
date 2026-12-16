@@ -8,4 +8,4 @@ export {
 } from "./regexPolicy.js";
 export { createGuardedSenderContext } from "./senderContext.js";
 export { compareIds } from "./compare.js";
-export { checkShareable, incompleteReport } from "./check.js";
+export { captureCommitToken, checkShareable, cleanupShareableMonitor, expectShareable, incompleteReport } from "./check.js";

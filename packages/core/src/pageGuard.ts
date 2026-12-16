@@ -1,5 +1,5 @@
 import { performance } from "node:perf_hooks";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { CDPSession, Frame, Page } from "playwright";
 import { DeadlineExpired, isTargetClosedError, raceWithDeadline } from "./deadline.js";
 import { invalidContract, toSanitizedOutcomeError, type IncompleteReason } from "./errors.js";
@@ -7,34 +7,77 @@ import { boundedHttpUrl, compileRoutePolicy } from "./regexPolicy.js";
 import { assertGuardedPage } from "./senderContext.js";
 import type { ShareableContract } from "./contract.js";
 
-const worldName = "sameview_internal";
-const isolatedWorldScript = `const sameviewDocument = (() => {
-  let documentId = null;
-  return {
-    ensureDocumentIdentity: candidate => documentId ??= candidate,
-    identity: () => documentId,
-  };
-})();
-function ensureIsolatedWorldReady() { return typeof sameviewDocument.identity === "function"; }`;
+import { isolatedWorldScript, worldName } from "./isolatedWorld.js";
+import { takeTeardownFault } from "./testing.js";
+
+const teardownTimeoutMs = 1_000;
 const idleAttributionTimeoutMs = 250;
 type Phase = "setup" | "runtime";
 type FetchMode = "active" | "drain_abort_guarded" | "idle_passthrough" | "quarantined_abort_guarded";
 type Navigation = { seq: number; url?: string };
-type DocumentRequest = { loaderId: string; seq: number; owner: number; superseded: boolean };
+type DocumentRequest = { loaderId: string; seq: number; owner: RunOwner | null; superseded: boolean };
+type DocumentIdentity = { docId: string | null; ownerEpoch: number };
+type RunOwner = {
+  epoch: number;
+  deadlineMs: number;
+  phase: Phase;
+  baseOrigin: string;
+  routePolicy: ReturnType<typeof compileRoutePolicy>;
+  touchedUniqueContextIds: Set<string>;
+  pendingFetchDecisions: Set<Promise<void>>;
+  liveGuard: { active: boolean };
+  actionWindowLatches: {
+    blockedHopReason: IncompleteReason | null;
+    fetchErrorReason: IncompleteReason | null;
+    pendingSetupActionError: IncompleteReason | null;
+    loginLatchTriggered: boolean;
+  };
+  bootstrapNavigationPending: boolean;
+  sawDocumentTear: boolean;
+  retired: boolean;
+  closeOwnedTarget?: () => Promise<void>;
+};
+type BaselineLease = Pick<RunOwner, "touchedUniqueContextIds" | "liveGuard" | "actionWindowLatches"> & {
+  owner: RunOwner;
+  capturedToken: string;
+  contractDigest: string;
+  tokenSource: "locator" | "observer";
+};
+type Retirement = { ok: true; cleanupWarning?: Error } | { ok: false; reasonCode: IncompleteReason };
 type FrameTree = Awaited<ReturnType<PageGuard["frameTree"]>>;
 type FrameInfo = { id: string; url: string; urlFragment?: string; loaderId: string };
-type RequestPause = { frameId: string; requestId: string; networkId?: string; request: { url: string; urlFragment?: string } };
-const pages = new WeakMap<Page, PageGuard>();
+type RequestPause = { frameId?: string; resourceType?: string; requestId: string; networkId?: string;
+  request: { url: string; urlFragment?: string } };
+const pageLifetimeState = new WeakMap<Page, PageGuard>();
+const pageMonitorState = new WeakMap<Page, BaselineLease>();
+const tokenSource = (contract: ShareableContract) => contract.readiness.commitTokenLocator ? "locator" : "observer";
+
+function contractDigest(contract: ShareableContract): string {
+  return createHash("sha256").update(JSON.stringify(contract, (_, value: unknown) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+  })).digest("hex");
+}
 
 export class PageGuard {
-  private coreSession?: CDPSession;
-  private fetchSession?: CDPSession;
+  private coreSession: CDPSession | null = null;
+  private fetchSession: CDPSession | null = null;
+  private cdpInitPhase: "uninitialized" | "core_attached" | "fetch_attached" | "ready" = "uninitialized";
+  private guardLost = false;
+  private disposingPartialSession = false;
+  private isolatedInitInstalled = false;
+  private stopFrameProbes: (() => void) | undefined;
+  private mutexTail = Promise.resolve();
+  private unlock: (() => void) | undefined;
+  private nextEpoch = 1;
+  private activeFetchOwner: RunOwner | null = null;
+  private readonly activeDocByUniqueContext = new Map<string, DocumentIdentity>();
   private mainFrameId = "";
   private readonly preFrameTreeBuffer: Array<() => void> = [];
   private readonly knownSubframeIds = new Set<string>();
   private readonly oopifSessions = new Map<Frame, { session: CDPSession; epoch: number; frameId: string }>();
   private readonly oopifProbeSeq = new WeakMap<Frame, number>();
-  private readonly liveContexts = new Map<string, number>();
+  private readonly liveContexts = new Map<string, { frameId?: string; isDefault: boolean; name: string }>();
   private frameRegistryGen = 0;
   private readonly pendingMainFrameLoaders = new Map<string, Navigation>();
   private readonly pendingSameDocNavIds = new Map<string, Navigation>();
@@ -42,25 +85,17 @@ export class PageGuard {
   private readonly retiredDocumentNetworkIds = new Set<string>();
   private readonly retiredLoaderIds = new Set<string>();
   private readonly postTeardownNetworkToLoaderId = new Map<string, string>();
-  private readonly idleAttributionWaiters = new Map<string, Set<(loaderId?: string) => void>>();
-  private readonly pendingFetchDecisions = new Set<Promise<void>>();
+  private readonly idleAttributionWaiters = new Map<string, { generation: number; resolves: Set<(loaderId?: string) => void> }>();
   private navEventSeq = 0;
   private committedSeq = 0;
   private pendingStartupNavSeq: number | null = null;
-  private startupNavClearCandidate: number | null = null;
+  private startupNavClearCandidate: { reqSeq: number; clearSeq: number } | null = null;
   private overlappingStartupNavRequested = false;
-  private activeFetchMode: FetchMode = "active";
+  private activeFetchMode: FetchMode = "idle_passthrough";
   private pageTaintedUnrecoverable = false;
   private teardownSawLatePause = false;
   private idleGeneration = 0;
-  private phase: Phase;
-  private deadlineMs: number;
-  private baseOrigin: string;
-  private routePolicy: ReturnType<typeof compileRoutePolicy>;
-  private blockedHopReason: IncompleteReason | null = null;
-  private fetchErrorReason: IncompleteReason | null = null;
-  pendingSetupActionError: IncompleteReason | null = null;
-  private loginLatchTriggered = false;
+
   private invalidServiceWorker = false;
   private sawTargetClosedError = false;
   private liveMainFrameUrl = "";
@@ -68,42 +103,127 @@ export class PageGuard {
   private isolatedUniqueContextId = "";
   private generation = 0;
 
-  private constructor(readonly page: Page, contract: ShareableContract, phase: Phase, deadlineMs: number) {
-    this.phase = phase;
-    this.deadlineMs = deadlineMs;
-    this.baseOrigin = contract.baseOrigin;
-    this.routePolicy = this.compileRoute(contract);
-    page.once("close", () => this.clearAttribution());
+  private constructor(readonly page: Page) {
+    page.once("close", () => {
+      this.stopFrameProbes?.();
+      this.clearAttribution();
+      this.activeDocByUniqueContext.clear();
+      this.liveContexts.clear();
+      this.docRequestMeta.clear();
+      this.retiredDocumentNetworkIds.clear();
+      this.retiredLoaderIds.clear();
+      this.pendingMainFrameLoaders.clear();
+      this.pendingSameDocNavIds.clear();
+      this.clearStartupNav();
+      this.oopifSessions.clear();
+      this.knownSubframeIds.clear();
+      this.preFrameTreeBuffer.length = 0;
+      pageMonitorState.delete(page);
+    });
   }
 
-  static async acquire(page: Page, contract: ShareableContract, phase: Phase, deadlineMs: number): Promise<PageGuard> {
-    if (page.isClosed()) throw toSanitizedOutcomeError(undefined, "page_closed");
-    assertGuardedPage(page);
-    const existing = pages.get(page);
-    if (existing) {
-      if (existing.activeFetchMode !== "idle_passthrough" || existing.pageTaintedUnrecoverable) throw invalidContract();
-      existing.clearAttribution();
-      existing.idleGeneration++;
-      existing.activeFetchMode = "active";
-      existing.phase = phase;
-      existing.deadlineMs = deadlineMs;
-      existing.baseOrigin = contract.baseOrigin;
-      existing.routePolicy = existing.compileRoute(contract);
-      existing.blockedHopReason = existing.fetchErrorReason = existing.pendingSetupActionError = null;
-      existing.loginLatchTriggered = false;
-      return existing;
-    }
-    const entry = new PageGuard(page, contract, phase, deadlineMs);
-    pages.set(page, entry);
+  private get owner(): RunOwner { return this.activeFetchOwner!; }
+  private get latches() { return this.owner.actionWindowLatches; }
+
+  private async acquirePageMutex(deadline: number): Promise<() => void> {
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const ticket: { state: "pending" | "granted" | "cancelled" } = { state: "pending" };
+    const wait = this.mutexTail.then(() => {
+      if (ticket.state === "pending") ticket.state = "granted";
+      else release();
+    });
+    this.mutexTail = wait.then(() => hold);
     try {
-      await entry.initialize();
+      await raceWithDeadline(wait, deadline);
+      return release;
+    } catch (error) {
+      if (ticket.state === "granted") release();
+      else ticket.state = "cancelled";
+      throw toSanitizedOutcomeError(undefined, this.closed(error) ? "page_closed" : "readiness_timeout");
+    }
+  }
+
+  private changeFetchMode(mode: FetchMode): void {
+    this.activeFetchMode = mode;
+    this.idleGeneration++;
+    this.clearAttribution();
+  }
+
+  static async acquire(page: Page, contract: ShareableContract, phase: Phase, deadlineMs: number,
+    { previousToken, closeOwnedTarget }: { previousToken?: string; closeOwnedTarget?: () => Promise<void> } = {}): Promise<PageGuard> {
+    if (page.isClosed()) throw toSanitizedOutcomeError(undefined, "page_closed");
+    if (previousToken !== undefined && !pageMonitorState.has(page)) throw invalidContract();
+    let entry = pageLifetimeState.get(page);
+    if (!entry) {
+      entry = new PageGuard(page);
+      pageLifetimeState.set(page, entry);
+    }
+    const release = await entry.acquirePageMutex(deadlineMs);
+    let armed = false;
+    try {
+      if (entry.closed()) throw toSanitizedOutcomeError(undefined, "page_closed");
+      const lease = pageMonitorState.get(page);
+      if (previousToken === undefined ? lease !== undefined :
+          !lease || lease.capturedToken !== previousToken || lease.tokenSource !== tokenSource(contract) ||
+          lease.contractDigest !== contractDigest(contract)) throw invalidContract();
+      assertGuardedPage(page);
+      if (entry.pageTaintedUnrecoverable || entry.invalidServiceWorker) throw invalidContract();
+      const owner: RunOwner = lease?.owner ?? {
+        epoch: entry.nextEpoch++, phase, deadlineMs, baseOrigin: contract.baseOrigin,
+        routePolicy: entry.compileRoute(contract), touchedUniqueContextIds: new Set(),
+        pendingFetchDecisions: new Set(), liveGuard: { active: true },
+        actionWindowLatches: {
+          blockedHopReason: null, fetchErrorReason: null, pendingSetupActionError: null, loginLatchTriggered: false,
+        },
+        bootstrapNavigationPending: false, sawDocumentTear: false, retired: false,
+        ...(closeOwnedTarget && { closeOwnedTarget }),
+      };
+      if (lease) pageMonitorState.delete(page);
+      owner.deadlineMs = deadlineMs;
+      entry.activeFetchOwner = owner;
+      entry.changeFetchMode("active");
+      entry.unlock = release;
+      armed = true;
+      if (entry.cdpInitPhase !== "ready") await entry.initialize();
+      if (phase === "runtime") entry.setLiveUrl(entry.liveMainFrameUrl);
       return entry;
     } catch (error) {
-      entry.quarantine();
-      if (entry.closed(error)) throw toSanitizedOutcomeError(undefined, "page_closed");
-      if (entry.invalidServiceWorker) throw invalidContract();
-      throw toSanitizedOutcomeError(error, error instanceof DeadlineExpired ? "readiness_timeout" : "navigation_failed");
+      if (!armed) throw error;
+      const primary = entry.closed(error) ? toSanitizedOutcomeError(undefined, "page_closed") :
+        entry.invalidServiceWorker ? invalidContract() :
+        toSanitizedOutcomeError(error, error instanceof DeadlineExpired ? "readiness_timeout" : "navigation_failed");
+      await entry.retireOwnerSafely();
+      throw primary;
+    } finally {
+      if (!armed) release();
     }
+  }
+
+  retainBaseline(contract: ShareableContract, capturedToken: string): void {
+    const owner = this.owner;
+    const { touchedUniqueContextIds, liveGuard, actionWindowLatches } = owner;
+    pageMonitorState.set(this.page, {
+      owner, capturedToken, contractDigest: contractDigest(contract), tokenSource: tokenSource(contract),
+      touchedUniqueContextIds, liveGuard, actionWindowLatches,
+    });
+    this.unlock!();
+    this.unlock = undefined;
+  }
+
+  static async cleanup(page: Page): Promise<void> {
+    const entry = pageLifetimeState.get(page);
+    if (!entry) return;
+    const release = await entry.acquirePageMutex(performance.now() + teardownTimeoutMs);
+    const lease = pageMonitorState.get(page);
+    if (!lease) {
+      release();
+      return;
+    }
+    pageMonitorState.delete(page);
+    entry.activeFetchOwner = lease.owner;
+    entry.unlock = release;
+    await entry.release();
   }
 
   private compileRoute(contract: ShareableContract) {
@@ -126,10 +246,19 @@ export class PageGuard {
   }
 
   private async initialize(): Promise<void> {
-    const deadline = this.deadlineMs;
-    const attach = (target: Page | Frame) => this.page.context().newCDPSession(target);
-    const core = this.coreSession = await raceWithDeadline(attach(this.page), deadline);
-    core.once("close", () => this.quarantine());
+    const deadline = this.owner.deadlineMs;
+    const attach = async () => {
+      const grant = this.page.context().newCDPSession(this.page);
+      try {
+        return await raceWithDeadline(grant, deadline);
+      } catch (error) {
+        void grant.then(session => session.detach()).catch(() => {});
+        throw error;
+      }
+    };
+    const core = this.coreSession = await attach();
+    this.cdpInitPhase = "core_attached";
+    core.once("close", () => this.sessionClosed());
     core.on("ServiceWorker.workerRegistrationUpdated", ({ registrations }) => {
       this.invalidServiceWorker ||= registrations.some(registration => !registration.isDeleted);
     });
@@ -153,6 +282,10 @@ export class PageGuard {
     core.on("Page.frameNavigated", ({ frame }) => this.onFrameEvent(() => {
       if (frame.id !== this.mainFrameId) return;
       this.generation++;
+      if (this.activeFetchMode === "active" && this.activeFetchOwner) {
+        if (this.owner.bootstrapNavigationPending) this.owner.bootstrapNavigationPending = false;
+        else this.owner.sawDocumentTear = true;
+      }
       this.setLiveFrame(frame);
       const committed = this.pendingMainFrameLoaders.get(frame.loaderId) ?? this.pendingSameDocNavIds.get(frame.loaderId);
       if (committed) {
@@ -185,8 +318,7 @@ export class PageGuard {
     }));
     core.on("Page.frameClearedScheduledNavigation", event => this.onFrameEvent(() => {
       if (event.frameId === this.mainFrameId && this.pendingStartupNavSeq !== null && !this.overlappingStartupNavRequested) {
-        this.navEventSeq++;
-        this.startupNavClearCandidate = this.pendingStartupNavSeq;
+        this.startupNavClearCandidate = { reqSeq: this.pendingStartupNavSeq, clearSeq: ++this.navEventSeq };
       }
     }));
     let loadingLoaderId = "";
@@ -203,31 +335,43 @@ export class PageGuard {
       loadingLoaderId = "";
     }));
     core.on("Runtime.executionContextCreated", ({ context }) => {
-      this.liveContexts.set(context.uniqueId, context.id);
       const aux: { isDefault?: unknown; frameId?: string } | undefined = context.auxData;
+      this.liveContexts.set(context.uniqueId, {
+        ...(aux?.frameId && { frameId: aux.frameId }), isDefault: aux?.isDefault !== false, name: context.name,
+      });
       if (context.name === worldName && aux?.isDefault === false &&
           aux.frameId === this.mainFrameId) this.isolatedUniqueContextId = context.uniqueId;
     });
     core.on("Runtime.executionContextDestroyed", event => {
       this.liveContexts.delete(event.executionContextUniqueId);
+      this.activeDocByUniqueContext.delete(event.executionContextUniqueId);
       if (this.isolatedUniqueContextId === event.executionContextUniqueId) this.isolatedUniqueContextId = "";
     });
     core.on("Runtime.executionContextsCleared", () => {
       this.liveContexts.clear();
+      this.activeDocByUniqueContext.clear();
       this.isolatedUniqueContextId = "";
     });
     const probe = (frame: Frame) => { void this.ensureOopifTracked(frame); };
     this.page.on("frameattached", probe);
     this.page.on("framenavigated", probe);
+    this.stopFrameProbes = () => {
+      this.page.off("frameattached", probe);
+      this.page.off("framenavigated", probe);
+    };
 
     await raceWithDeadline(core.send("ServiceWorker.enable"), deadline);
     await raceWithDeadline(core.send("Page.enable"), deadline);
-    await raceWithDeadline(core.send("Page.addScriptToEvaluateOnNewDocument", {
-      source: isolatedWorldScript, worldName, runImmediately: true,
-    }), deadline);
+    if (!this.isolatedInitInstalled) {
+      await raceWithDeadline(core.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: isolatedWorldScript, worldName, runImmediately: true,
+      }), deadline);
+      this.isolatedInitInstalled = true;
+    }
     const tree = await raceWithDeadline(this.frameTree(), deadline);
     this.mainFrameId = tree.frame.id;
-    this.setLiveFrame(tree.frame);
+    this.liveMainFrameLoaderId = tree.frame.loaderId;
+    this.liveMainFrameUrl = tree.frame.url + (tree.frame.urlFragment ?? "");
     this.seedChildren(tree);
     for (const event of this.preFrameTreeBuffer.splice(0)) event();
     await raceWithDeadline(Promise.all(this.page.frames().map(frame => this.ensureOopifTracked(frame))), deadline);
@@ -238,8 +382,8 @@ export class PageGuard {
     if (!await this.evaluate<boolean>("ensureIsolatedWorldReady()", deadline)) throw invalidContract();
     if (this.invalidServiceWorker) throw invalidContract();
 
-    const fetchSession = this.fetchSession = await raceWithDeadline(attach(this.page), deadline);
-    fetchSession.once("close", () => this.quarantine());
+    const fetchSession = this.fetchSession = await attach();
+    fetchSession.once("close", () => this.sessionClosed());
     fetchSession.on("Network.requestWillBeSent", event => {
       if (event.frameId !== this.mainFrameId || event.type !== "Document") return;
       if (this.activeFetchMode === "idle_passthrough" && !this.retiredLoaderIds.has(event.loaderId) &&
@@ -253,10 +397,13 @@ export class PageGuard {
         if (event.loaderId !== this.liveMainFrameLoaderId) this.pendingMainFrameLoaders.set(event.loaderId, nav);
         this.resetStartupNavIfSuperseded(nav.seq);
         this.docRequestMeta.set(event.requestId, {
-          loaderId: event.loaderId, seq: nav.seq, owner: this.idleGeneration, superseded: false,
+          loaderId: event.loaderId, seq: nav.seq, owner: this.activeFetchOwner, superseded: false,
         });
       }
-      for (const resolve of this.idleAttributionWaiters.get(event.requestId) ?? []) resolve(event.loaderId);
+      const waiters = this.idleAttributionWaiters.get(event.requestId);
+      if (waiters?.generation === this.idleGeneration) {
+        for (const resolve of waiters.resolves) resolve(event.loaderId);
+      }
     });
     fetchSession.on("Network.loadingFinished", ({ requestId }) => { this.finishRequest(requestId); });
     fetchSession.on("Network.loadingFailed", event => {
@@ -267,18 +414,27 @@ export class PageGuard {
         (this.liveMainFrameLoaderId !== meta.loaderId && this.committedSeq > meta.seq);
       this.pendingMainFrameLoaders.delete(meta.loaderId);
       this.pruneRetiredLoaders();
-      if (this.activeFetchMode === "active" && meta.owner === this.idleGeneration && !this.blockedHopReason &&
-          !(event.canceled === true && superseded)) this.fetchErrorReason ??= "navigation_failed";
+      if (this.activeFetchMode === "active" && meta.owner === this.activeFetchOwner && !this.latches.blockedHopReason &&
+          !(event.canceled === true && superseded)) this.latches.fetchErrorReason ??= "navigation_failed";
     });
     fetchSession.on("Fetch.requestPaused", event => {
+      const owner = this.activeFetchOwner;
       const decision = this.decideFetch(event);
-      this.pendingFetchDecisions.add(decision);
-      void decision.then(() => this.pendingFetchDecisions.delete(decision));
+      owner?.pendingFetchDecisions.add(decision);
+      void decision.then(() => owner?.pendingFetchDecisions.delete(decision));
     });
     await raceWithDeadline(fetchSession.send("Network.enable"), deadline);
+    this.cdpInitPhase = "fetch_attached";
     await raceWithDeadline(fetchSession.send("Fetch.enable", {
       patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Request" }],
     }), deadline);
+    this.cdpInitPhase = "ready";
+  }
+
+  private sessionClosed(): void {
+    if (this.disposingPartialSession || this.page.isClosed()) return;
+    this.guardLost = true;
+    this.quarantine();
   }
 
   private listenForFrames(session: CDPSession): void {
@@ -319,7 +475,7 @@ export class PageGuard {
     let retained = false;
     const attach = this.page.context().newCDPSession(frame);
     try {
-      session = await raceWithDeadline(attach, Math.min(deadline, this.activeFetchMode === "active" ? this.deadlineMs : deadline));
+      session = await raceWithDeadline(attach, Math.min(deadline, this.activeFetchMode === "active" ? this.owner.deadlineMs : deadline));
       if (!valid()) return;
       this.listenForFrames(session);
       await raceWithDeadline(session.send("Page.enable"), deadline);
@@ -358,7 +514,9 @@ export class PageGuard {
 
   private setLiveUrl(url: string): void {
     this.liveMainFrameUrl = url;
-    if (this.activeFetchMode === "active") this.loginLatchTriggered ||= this.routePolicy(url) === "access_required";
+    if (this.activeFetchMode === "active") {
+      this.latches.loginLatchTriggered ||= this.owner.routePolicy(url) === "access_required";
+    }
   }
 
   private finishRequest(requestId: string): DocumentRequest | undefined {
@@ -380,24 +538,21 @@ export class PageGuard {
 
   private clearAttribution(): void {
     this.postTeardownNetworkToLoaderId.clear();
-    for (const waiters of this.idleAttributionWaiters.values()) for (const resolve of waiters) resolve();
+    for (const waiters of this.idleAttributionWaiters.values()) for (const resolve of waiters.resolves) resolve();
     this.idleAttributionWaiters.clear();
   }
 
   private quarantine(): void {
-    this.activeFetchMode = "quarantined_abort_guarded";
     this.pageTaintedUnrecoverable = true;
-    this.clearAttribution();
+    this.changeFetchMode("quarantined_abort_guarded");
   }
 
   private async attributedLoader(requestId: string): Promise<string | undefined> {
-    const existing = this.postTeardownNetworkToLoaderId.get(requestId) ?? this.docRequestMeta.get(requestId)?.loaderId;
-    if (existing) return existing;
-    const waiters = this.idleAttributionWaiters.get(requestId) ?? new Set();
+    const waiters = this.idleAttributionWaiters.get(requestId) ?? { generation: this.idleGeneration, resolves: new Set<(loaderId?: string) => void>() };
     this.idleAttributionWaiters.set(requestId, waiters);
     let resolve!: (loaderId?: string) => void;
     const wait = new Promise<string | undefined>(done => { resolve = done; });
-    waiters.add(resolve);
+    waiters.resolves.add(resolve);
     try {
       const [loader] = await raceWithDeadline(Promise.all([wait, this.fetchSession!.send("Network.enable")]),
         performance.now() + idleAttributionTimeoutMs);
@@ -405,8 +560,8 @@ export class PageGuard {
     } catch {
       return undefined;
     } finally {
-      waiters.delete(resolve);
-      if (!waiters.size && this.idleAttributionWaiters.get(requestId) === waiters) this.idleAttributionWaiters.delete(requestId);
+      waiters.resolves.delete(resolve);
+      if (!waiters.resolves.size && this.idleAttributionWaiters.get(requestId) === waiters) this.idleAttributionWaiters.delete(requestId);
     }
   }
 
@@ -415,13 +570,18 @@ export class PageGuard {
     const requestId = params.requestId;
     const fail = () => session.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
     const resume = () => session.send("Fetch.continueRequest", { requestId });
-    const validIds = Boolean(params.frameId && this.mainFrameId);
-    const knownSubframe = validIds && params.frameId !== this.mainFrameId && this.knownSubframeIds.has(params.frameId);
+    const validMain = Boolean(this.mainFrameId && params.frameId === this.mainFrameId);
+    const knownSubframe = this.mainFrameId && params.frameId && params.frameId !== this.mainFrameId &&
+      this.knownSubframeIds.has(params.frameId);
+    const unguarded = knownSubframe || (params.resourceType !== undefined && params.resourceType !== "Document");
     const pauseGen = this.idleGeneration;
     const mode = this.activeFetchMode;
-    const phase = this.phase;
+    const owner = this.activeFetchOwner;
+    const currentPause = () => mode === "active"
+      ? owner !== null && this.activeFetchOwner === owner
+      : this.idleGeneration === pauseGen;
     try {
-      if (knownSubframe) {
+      if (unguarded) {
         await resume();
         return;
       }
@@ -436,29 +596,31 @@ export class PageGuard {
         await fail();
         return;
       }
+      const url = params.request.url + (params.request.urlFragment ?? "");
+      if (!validMain || (mode === "active" && boundedHttpUrl(url)?.origin !== owner?.baseOrigin)) {
+        if (mode === "active") this.latches.blockedHopReason ??= owner?.phase === "setup" ? "invalid_contract" : "wrong_route";
+        else this.quarantine();
+        await fail();
+        return;
+      }
       if (mode === "idle_passthrough" || this.retiredLoaderIds.size) {
-        const loader = networkId ? await this.attributedLoader(networkId) : undefined;
-        if (!validIds || params.frameId !== this.mainFrameId || !loader || this.retiredLoaderIds.has(loader) ||
-            this.idleGeneration !== pauseGen || this.activeFetchMode !== mode) {
-          if (this.idleGeneration === pauseGen) this.quarantine();
+        const knownLoader = networkId ? this.postTeardownNetworkToLoaderId.get(networkId) ??
+          this.docRequestMeta.get(networkId)?.loaderId : undefined;
+        const loader = knownLoader ?? (networkId ? await this.attributedLoader(networkId) : undefined);
+        if (!loader || this.retiredLoaderIds.has(loader) ||
+            !currentPause() || this.activeFetchMode !== mode) {
+          if (currentPause()) this.quarantine();
           await fail();
           return;
         }
       }
-      const url = params.request.url + (params.request.urlFragment ?? "");
-      if (mode === "active" && (!validIds || params.frameId !== this.mainFrameId ||
-          boundedHttpUrl(url)?.origin !== this.baseOrigin)) {
-        this.blockedHopReason ??= phase === "setup" ? "invalid_contract" : "wrong_route";
-        await fail();
-        return;
-      }
       await resume();
     } catch (error) {
-      if (knownSubframe) return;
+      if (unguarded) return;
       this.closed(error);
-      if (this.idleGeneration === pauseGen) {
-        if (this.activeFetchMode === "idle_passthrough") this.quarantine();
-        else this.fetchErrorReason ??= this.blockedHopReason ?? "navigation_failed";
+      if (currentPause()) {
+        if (mode === "idle_passthrough") this.quarantine();
+        else if (owner) owner.actionWindowLatches.fetchErrorReason ??= owner.actionWindowLatches.blockedHopReason ?? "navigation_failed";
       }
       await fail().catch(() => {});
     }
@@ -470,9 +632,8 @@ export class PageGuard {
   }
 
   private async drain(deadline: number): Promise<void> {
-    while (this.pendingFetchDecisions.size) {
-      await raceWithDeadline(Promise.all(this.pendingFetchDecisions), deadline);
-    }
+    const decisions = this.activeFetchOwner?.pendingFetchDecisions;
+    while (decisions?.size) await raceWithDeadline(Promise.all(decisions), deadline);
   }
 
   private async flush(deadline: number) {
@@ -485,7 +646,7 @@ export class PageGuard {
 
   private async tryClearCanceledStartupNav(deadline: number): Promise<void> {
     const pending = this.pendingStartupNavSeq;
-    if (pending === null || this.startupNavClearCandidate !== pending ||
+    if (pending === null || this.startupNavClearCandidate?.reqSeq !== pending ||
         this.overlappingStartupNavRequested || this.pendingMainFrameLoaders.size) return;
     const seq = this.navEventSeq;
     const context = this.isolatedUniqueContextId;
@@ -504,35 +665,116 @@ export class PageGuard {
 
   private navigationPending(): boolean {
     return this.pendingMainFrameLoaders.size !== 0 || this.pendingSameDocNavIds.size !== 0 ||
-      this.pendingStartupNavSeq !== null || this.pendingFetchDecisions.size !== 0;
+      this.pendingStartupNavSeq !== null || (this.activeFetchOwner?.pendingFetchDecisions.size ?? 0) !== 0;
   }
 
   async release(): Promise<void> {
-    if (this.page.isClosed()) return;
-    if (this.pageTaintedUnrecoverable) {
-      this.quarantine();
-      return;
-    }
-    this.activeFetchMode = "drain_abort_guarded";
-    const deadline = performance.now() + 1_000;
+    const retirement = await this.retireOwnerSafely();
+    if (!retirement.ok) throw toSanitizedOutcomeError(undefined, retirement.reasonCode);
+    if (retirement.cleanupWarning) throw retirement.cleanupWarning;
+  }
+
+  private async retireOwnerSafely(): Promise<Retirement> {
+    const owner = this.activeFetchOwner;
+    if (!owner || owner.retired || !this.unlock) return { ok: false, reasonCode: "invalid_contract" };
+    const unlock = this.unlock;
     try {
-      await this.tryClearCanceledStartupNav(deadline);
-      const { frame } = await this.flush(deadline);
-      const retirementSucceeded = !this.navigationPending() && !this.teardownSawLatePause &&
-        frame.loaderId === this.liveMainFrameLoaderId;
-      if (this.pageTaintedUnrecoverable || !retirementSucceeded) {
-        this.quarantine();
-        return;
-      }
-      for (const [networkId, meta] of this.docRequestMeta) {
-        this.retiredDocumentNetworkIds.add(networkId);
-        this.retiredLoaderIds.add(meta.loaderId);
-      }
-      this.idleGeneration++;
-      this.clearAttribution();
-      this.activeFetchMode = "idle_passthrough";
-    } catch {
+      return await this.teardownOwner(owner);
+    } catch (error) {
       this.quarantine();
+      return { ok: false, reasonCode: this.closed(error) ? "page_closed" : "invalid_contract" };
+    } finally {
+      this.activeFetchOwner = null;
+      this.unlock = undefined;
+      unlock();
+    }
+  }
+
+  private async teardownOwner(owner: RunOwner): Promise<Retirement> {
+    owner.retired = true;
+    owner.liveGuard.active = false;
+    this.teardownSawLatePause = false;
+    const deadline = performance.now() + teardownTimeoutMs;
+    const reject = (reasonCode: IncompleteReason = "invalid_contract"): Retirement => {
+      this.quarantine();
+      return { ok: false, reasonCode };
+    };
+    const clean = (): Retirement => ({
+      ok: true,
+      ...(takeTeardownFault("faultCleanupOnceInTeardown") && { cleanupWarning: invalidContract() }),
+    });
+
+    const retireFloor = owner.epoch + 1;
+    const retirementFault = takeTeardownFault("faultRetirementOnceInTeardown");
+    if (retirementFault || this.pageTaintedUnrecoverable || this.guardLost || this.cdpInitPhase === "fetch_attached") {
+      this.quarantine();
+    } else {
+      this.changeFetchMode("drain_abort_guarded");
+    }
+    const drain = this.drain(deadline).catch(() => false);
+    const contexts = retirementFault ? [] : [...owner.touchedUniqueContextIds].filter(id => this.liveContexts.has(id));
+    const results = await Promise.all(contexts.map(async id => {
+      try {
+        const identity = await this.evaluate<DocumentIdentity>(`sameviewDocument.retire(${retireFloor})`, deadline, id);
+        if (identity.ownerEpoch < retireFloor) return false;
+        if (this.liveContexts.has(id)) this.activeDocByUniqueContext.set(id, identity);
+        this.nextEpoch = Math.max(this.nextEpoch, identity.ownerEpoch + 1);
+        return true;
+      } catch {
+        return !this.liveContexts.has(id);
+      }
+    }));
+    const retirementSucceeded = !retirementFault && !results.includes(false) && await drain !== false;
+    if (owner.closeOwnedTarget) {
+      const guardIntact = !this.pageTaintedUnrecoverable && !this.teardownSawLatePause;
+      await raceWithDeadline(owner.closeOwnedTarget(), deadline);
+      if (!this.page.isClosed() || !retirementSucceeded || !guardIntact) return reject();
+      return clean();
+    }
+    if (this.closed()) return reject("page_closed");
+    if (this.guardLost || this.pageTaintedUnrecoverable || !retirementSucceeded) return reject();
+    if (this.cdpInitPhase !== "ready") {
+      await this.disposePartialSessions(deadline);
+      this.changeFetchMode("idle_passthrough");
+      return clean();
+    }
+
+    const { frame } = await this.flush(deadline);
+    await this.tryClearCanceledStartupNav(deadline);
+    if (this.closed()) return reject("page_closed");
+    if (this.pageTaintedUnrecoverable || this.navigationPending() || this.teardownSawLatePause ||
+        owner.actionWindowLatches.blockedHopReason || owner.actionWindowLatches.fetchErrorReason ||
+        frame.loaderId !== this.liveMainFrameLoaderId) return reject();
+    for (const [networkId, meta] of this.docRequestMeta) {
+      this.retiredDocumentNetworkIds.add(networkId);
+      this.retiredLoaderIds.add(meta.loaderId);
+    }
+    this.changeFetchMode("idle_passthrough");
+    return clean();
+  }
+
+  private async disposePartialSessions(deadline: number): Promise<void> {
+    this.disposingPartialSession = true;
+    this.stopFrameProbes?.();
+    const sessions = [this.coreSession, this.fetchSession, ...[...this.oopifSessions.values()].map(entry => entry.session)];
+    this.oopifSessions.clear();
+    this.frameRegistryGen++;
+    this.mainFrameId = "";
+    try {
+      await raceWithDeadline(Promise.all(sessions.map(session => session?.detach())), deadline);
+    } finally {
+      this.coreSession = this.fetchSession = null;
+      this.cdpInitPhase = "uninitialized";
+      this.isolatedInitInstalled = false;
+      this.isolatedUniqueContextId = "";
+      this.liveContexts.clear();
+      this.activeDocByUniqueContext.clear();
+      this.knownSubframeIds.clear();
+      this.preFrameTreeBuffer.length = 0;
+      this.pendingMainFrameLoaders.clear();
+      this.pendingSameDocNavIds.clear();
+      this.clearStartupNav();
+      this.disposingPartialSession = false;
     }
   }
 
@@ -544,35 +786,41 @@ export class PageGuard {
     } catch {
       return "invalid_contract";
     }
-    if (this.blockedHopReason || this.pendingSetupActionError) return this.blockedHopReason ?? this.pendingSetupActionError;
-    const wrongBoundary = this.phase === "setup" ? "invalid_contract" : "wrong_route";
-    if (/^https?:/i.test(href) && boundedHttpUrl(href)?.origin !== this.baseOrigin) return wrongBoundary;
-    if (this.fetchErrorReason) return this.fetchErrorReason;
+    const { blockedHopReason, pendingSetupActionError, fetchErrorReason, loginLatchTriggered } = this.latches;
+    if (blockedHopReason || pendingSetupActionError) return blockedHopReason ?? pendingSetupActionError;
+    const { phase, baseOrigin, routePolicy } = this.owner;
+    const wrongBoundary = phase === "setup" ? "invalid_contract" : "wrong_route";
+    if (/^https?:/i.test(href) && boundedHttpUrl(href)?.origin !== baseOrigin) return wrongBoundary;
+    if (fetchErrorReason) return fetchErrorReason;
     if (!boundedHttpUrl(href)) return wrongBoundary;
-    if (this.loginLatchTriggered || this.routePolicy(href) === "access_required") return "access_required";
-    return this.routePolicy(href);
+    if (loginLatchTriggered || routePolicy(href) === "access_required") return "access_required";
+    return routePolicy(href);
   }
 
-  async goto(url: string, deadline: number): Promise<void> {
+  async goto(url: string, deadline: number): Promise<string> {
     let failed = false;
+    this.owner.bootstrapNavigationPending = true;
     try {
       await raceWithDeadline(this.page.goto(url, { waitUntil: "domcontentloaded", timeout: 0 }), deadline);
     } catch (error) {
       failed = true;
-      if (!this.closed(error)) this.fetchErrorReason ??= "navigation_failed";
+      if (!this.closed(error)) this.latches.fetchErrorReason ??= "navigation_failed";
     }
     try {
       await this.flush(deadline);
     } catch (error) {
-      if (!this.closed(error)) this.fetchErrorReason ??= "navigation_failed";
+      if (!this.closed(error)) this.latches.fetchErrorReason ??= "navigation_failed";
+    } finally {
+      this.owner.bootstrapNavigationPending = false;
     }
     const reason = this.boundary();
     if (reason || failed) throw toSanitizedOutcomeError(undefined, reason ?? "navigation_failed");
+    return this.liveMainFrameUrl;
   }
 
   async setupActionFailed(error: unknown, deadline: number): Promise<never> {
     this.closed(error);
-    this.pendingSetupActionError = "action_failed";
+    this.latches.pendingSetupActionError = "action_failed";
     try {
       await this.flush(deadline);
     } catch (flushError) {
@@ -582,12 +830,13 @@ export class PageGuard {
   }
 
   runtime(deadline: number): void {
-    this.phase = "runtime";
-    this.deadlineMs = deadline;
+    this.owner.phase = "runtime";
+    this.owner.deadlineMs = deadline;
   }
 
   stamp() {
-    return { generation: this.generation, loader: this.liveMainFrameLoaderId, context: this.isolatedUniqueContextId };
+    return { generation: this.generation, loader: this.liveMainFrameLoaderId, context: this.isolatedUniqueContextId,
+      epoch: this.owner.epoch };
   }
 
   async evaluate<T>(expression: string, deadline: number, context = this.isolatedUniqueContextId): Promise<T> {
@@ -599,8 +848,31 @@ export class PageGuard {
     return response.result.value as T;
   }
 
-  async ensureDocumentIdentity(deadline: number, context: string): Promise<string> {
-    return this.evaluate<string>(`sameviewDocument.ensureDocumentIdentity(${JSON.stringify(randomUUID())})`, deadline, context);
+  get sawDocumentTear(): boolean { return this.owner.sawDocumentTear; }
+
+  confirmCurrentDocument(): void { this.owner.sawDocumentTear = false; }
+
+  async ensureDocumentIdentity(deadline: number, context: string, contract: ShareableContract): Promise<string> {
+    const live = this.liveContexts.get(context);
+    if (context !== this.isolatedUniqueContextId || !live || live.isDefault || live.name !== worldName ||
+        live.frameId !== this.mainFrameId || !this.owner.liveGuard.active) throw new Error("Isolated world context is unavailable");
+    this.owner.touchedUniqueContextIds.add(context);
+    const { epoch } = this.owner;
+    const known = this.activeDocByUniqueContext.get(context);
+    let docId = known?.docId;
+    if (!docId || known?.ownerEpoch !== epoch) {
+      const identity = await this.evaluate<DocumentIdentity | null>(
+        `sameviewDocument.ensureDocumentIdentity(${JSON.stringify(docId ?? null)}, ${JSON.stringify(randomUUID())}, ${epoch})`,
+        deadline, context);
+      if (!identity?.docId || !this.liveContexts.has(context)) throw new Error("Isolated document identity changed");
+      this.activeDocByUniqueContext.set(context, identity);
+      docId = identity.docId;
+    }
+    const armed = await this.evaluate<boolean>(
+      `sameviewDocument.ensureMonitorArmed(${JSON.stringify(docId)}, ${epoch}, ${JSON.stringify(contract.readiness)})`,
+      deadline, context);
+    if (!armed) throw new Error("Isolated document owner changed");
+    return docId;
   }
 
   async promotable(href: string, stamp: ReturnType<PageGuard["stamp"]>, deadline: number): Promise<boolean> {
@@ -609,11 +881,12 @@ export class PageGuard {
     await this.tryClearCanceledStartupNav(deadline);
     const { frame } = await this.flush(deadline);
     if (this.closed()) throw toSanitizedOutcomeError(undefined, "page_closed");
-    const reason = this.boundary();
+    const committedHref = frame.url + (frame.urlFragment ?? "");
+    const reason = this.boundary(committedHref) ?? this.boundary();
     if (reason) throw toSanitizedOutcomeError(undefined, reason);
     return performance.now() < deadline && !this.navigationPending() &&
       this.generation === stamp.generation && this.isolatedUniqueContextId === stamp.context &&
       this.liveMainFrameLoaderId === stamp.loader && frame.loaderId === stamp.loader &&
-      this.liveMainFrameUrl === href && frame.url + (frame.urlFragment ?? "") === href;
+      this.liveMainFrameUrl === href && committedHref === href;
   }
 }

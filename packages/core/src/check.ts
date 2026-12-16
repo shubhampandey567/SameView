@@ -2,25 +2,45 @@ import { isDeepStrictEqual } from "node:util";
 import type { Page } from "playwright";
 import { compareIds } from "./compare.js";
 import {
-  parseShareableContract, type ControlDiff, type FidelityReportV1, type ShareableContract,
+  parseExpectShareableOptions, parseShareableContract, type ControlDiff, type ExpectShareableOptions,
+  type FidelityReportV1, type IncompleteReportV1, type PassReportV1, type ShareableContract,
 } from "./contract.js";
-import { invalidContract, toSanitizedOutcomeError, type IncompleteReason } from "./errors.js";
+import { attachOutcomeReport, invalidContract, toSanitizedOutcomeError, type IncompleteReason } from "./errors.js";
 import { DeadlineExpired } from "./deadline.js";
-import { modeAContract, phaseDeadline, runSetup, snapshotModeA, validateBrowserSelectors, type Snapshot } from "./modeA.js";
+import { phaseDeadline, runSetup, snapshotModeA, validateBrowserSelectors, type Snapshot } from "./modeA.js";
 import { PageGuard } from "./pageGuard.js";
 import { boundedHttpUrl, compilePolicyRegex, matchesDenyPatterns, matchesPublishableId } from "./regexPolicy.js";
 import { replay } from "./replay.js";
 import { assertGuardedPage } from "./senderContext.js";
 import { getTestingHooks } from "./testing.js";
+import { redactPublicUrl } from "./publicUrl.js";
 
-export function incompleteReport(reasonCode: IncompleteReason): FidelityReportV1 {
+type UrlProvenance = { rawRequestedUrl: string | null; rawSettledUrl: string | null };
+
+function publicUrls(contract: ShareableContract, provenance: UrlProvenance) {
+  const patterns = (contract.publicSafePolicy.denyPatterns ?? []).map(compilePolicyRegex);
+  const denied = (value: string) => matchesDenyPatterns(patterns, value);
+  const { rawRequestedUrl, rawSettledUrl } = provenance;
+  const disclose = (raw: string | null) => raw === null
+    ? null : redactPublicUrl(raw, contract.baseOrigin, contract.publicSafePolicy, denied);
+  const requestedUrl = disclose(rawRequestedUrl);
+  const settledUrl = disclose(rawSettledUrl);
+  const redactedFields: string[] = [];
+  if (rawRequestedUrl !== null && requestedUrl === null) redactedFields.push("requestedUrl");
+  if (rawSettledUrl !== null && settledUrl === null) redactedFields.push("settledUrl");
+  return { requestedUrl, settledUrl, redactedFields };
+}
+
+export function incompleteReport(reasonCode: IncompleteReason): IncompleteReportV1 {
   return {
     schemaVersion: "1.0", verdict: "INCOMPLETE", reasonCode, requestedUrl: null, settledUrl: null,
     redactedFields: [], controlDiffs: null, idDiff: null, exportAvailable: false, exportUnavailableReason: "incomplete_run",
   };
 }
 
-async function compareReplay(guard: PageGuard, contract: ShareableContract, sender: Snapshot): Promise<FidelityReportV1> {
+async function compareReplay(guard: PageGuard, contract: ShareableContract, sender: Snapshot,
+  provenance: UrlProvenance): Promise<PassReportV1 | Extract<FidelityReportV1, { verdict: "MISMATCH" }>> {
+  provenance.rawRequestedUrl = sender.href;
   const { expectedControls, expectedCount, expectedResultIds } = contract.senderPrecondition;
   if (Object.entries(expectedControls ?? {}).some(([id, value]) => !isDeepStrictEqual(sender.controls[id], value)) ||
       (expectedCount !== undefined && expectedCount !== sender.ids.length) ||
@@ -35,7 +55,7 @@ async function compareReplay(guard: PageGuard, contract: ShareableContract, send
   guard.page.once("close", onClose);
   let recipient: Snapshot;
   try {
-    recipient = await replay(contract, sender.href, controller.signal);
+    recipient = await replay(contract, sender.href, controller.signal, url => { provenance.rawSettledUrl = url; });
   } finally {
     guard.page.removeListener("close", onClose);
   }
@@ -44,7 +64,7 @@ async function compareReplay(guard: PageGuard, contract: ShareableContract, send
 
   const patterns = (contract.publicSafePolicy.denyPatterns ?? []).map(compilePolicyRegex);
   const denied = (value: string) => matchesDenyPatterns(patterns, value);
-  const redactedFields = ["requestedUrl", "settledUrl"];
+  const { requestedUrl, settledUrl, redactedFields } = publicUrls(contract, provenance);
   const controlDiffs: ControlDiff[] = contract.controls.map((control, index) => {
     const senderValue = sender.controls[control.id]!;
     const recipientValue = recipient.controls[control.id]!;
@@ -70,7 +90,7 @@ async function compareReplay(guard: PageGuard, contract: ShareableContract, send
   if (!counts || !ids) redactedFields.push("idDiff");
   return {
     schemaVersion: "1.0", verdict: diff.matched && controlDiffs.every(control => control.matched) ? "PASS" : "MISMATCH",
-    reasonCode: null, requestedUrl: null, settledUrl: null, controlDiffs, redactedFields,
+    reasonCode: null, requestedUrl, settledUrl, controlDiffs, redactedFields,
     exportAvailable: false, exportUnavailableReason: "non_publishable_export_data",
     idDiff: {
       matched: diff.matched, senderCount: counts ? diff.senderCount : null, recipientCount: counts ? diff.recipientCount : null,
@@ -82,13 +102,44 @@ async function compareReplay(guard: PageGuard, contract: ShareableContract, send
   };
 }
 
-export async function checkShareable(page: Page, input: unknown): Promise<FidelityReportV1> {
-  const contract = modeAContract(parseShareableContract(input));
+function guardOutcome(guard: PageGuard, error: unknown) {
+  const clean = toSanitizedOutcomeError(error, error instanceof DeadlineExpired ? "readiness_timeout" : "navigation_failed");
+  return clean === error || !guard.closed(error) ? clean : toSanitizedOutcomeError(undefined, "page_closed");
+}
+
+async function withRetirement<T>(guard: PageGuard, contract: ShareableContract,
+  run: (provenance: UrlProvenance) => Promise<T>): Promise<T> {
+  const provenance: UrlProvenance = { rawRequestedUrl: null, rawSettledUrl: null };
+  const sanitized = (error: unknown) => {
+    const clean = guardOutcome(guard, error);
+    if (clean.verdict === "INCOMPLETE") {
+      attachOutcomeReport(clean, { ...incompleteReport(clean.reasonCode), ...publicUrls(contract, provenance) });
+    }
+    return clean;
+  };
+  let primary: ReturnType<typeof toSanitizedOutcomeError> | undefined;
+  try {
+    return await run(provenance);
+  } catch (error) {
+    primary = sanitized(error);
+    throw primary;
+  } finally {
+    try {
+      await guard.release();
+    } catch (error) {
+      if (!primary) throw sanitized(error);
+    }
+  }
+}
+
+export async function checkShareable(page: Page, input: unknown,
+  closeOwnedTarget?: () => Promise<void>): Promise<FidelityReportV1> {
+  const contract = parseShareableContract(input);
   const setupUrl = boundedHttpUrl(contract.setup.relativeUrl, contract.baseOrigin);
   if (!setupUrl || setupUrl.origin !== contract.baseOrigin) throw invalidContract();
   const deadline = phaseDeadline(contract);
-  const guard = await PageGuard.acquire(page, contract, "setup", deadline);
-  try {
+  const guard = await PageGuard.acquire(page, contract, "setup", deadline, closeOwnedTarget ? { closeOwnedTarget } : {});
+  return withRetirement(guard, contract, async provenance => {
     await validateBrowserSelectors(guard, contract, deadline);
     await guard.goto(setupUrl.href, deadline);
     const baseline = await snapshotModeA(guard, contract, deadline, { baseline: true });
@@ -96,11 +147,46 @@ export async function checkShareable(page: Page, input: unknown): Promise<Fideli
     await runSetup(guard, contract, deadline);
     const sender = await snapshotModeA(guard, contract, deadline,
       contract.setup.actions.length ? { previousToken: baseline.token } : {});
-    return await compareReplay(guard, contract, sender);
+    return compareReplay(guard, contract, sender, provenance);
+  });
+}
+
+export async function captureCommitToken(page: Page, input: ShareableContract): Promise<string> {
+  const contract = parseShareableContract(input);
+  const deadline = phaseDeadline(contract);
+  const guard = await PageGuard.acquire(page, contract, "runtime", deadline);
+  try {
+    await validateBrowserSelectors(guard, contract, deadline);
+    const snapshot = await snapshotModeA(guard, contract, deadline, { baseline: true });
+    guard.retainBaseline(contract, snapshot.token);
+    return snapshot.token;
   } catch (error) {
-    if (guard.closed(error)) throw toSanitizedOutcomeError(undefined, "page_closed");
-    throw toSanitizedOutcomeError(error, error instanceof DeadlineExpired ? "readiness_timeout" : "navigation_failed");
-  } finally {
-    await guard.release();
+    const primary = guardOutcome(guard, error);
+    await guard.release().catch(() => {});
+    throw primary;
   }
+}
+
+export async function cleanupShareableMonitor(page: Page): Promise<void> {
+  await PageGuard.cleanup(page);
+}
+
+export async function expectShareable(page: Page, input: ShareableContract, opts: ExpectShareableOptions): Promise<PassReportV1> {
+  const contract = parseShareableContract(input);
+  const options = parseExpectShareableOptions(opts);
+  const deadline = phaseDeadline(contract);
+  const guard = await PageGuard.acquire(page, contract, "runtime", deadline,
+    options.previousCommitToken === undefined ? {} : { previousToken: options.previousCommitToken });
+  return withRetirement(guard, contract, async provenance => {
+    await validateBrowserSelectors(guard, contract, deadline);
+    const sender = await snapshotModeA(guard, contract, deadline,
+      options.previousCommitToken === undefined ? {} : { previousToken: options.previousCommitToken });
+    const report = await compareReplay(guard, contract, sender, provenance);
+    if (report.verdict === "MISMATCH") {
+      const error = toSanitizedOutcomeError({ verdict: "MISMATCH" });
+      if (error.verdict === "MISMATCH") attachOutcomeReport(error, report);
+      throw error;
+    }
+    return report;
+  });
 }

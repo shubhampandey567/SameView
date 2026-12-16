@@ -17,7 +17,7 @@ const resultSchema = z.union([
     href: z.string().max(4096), token: z.string(), docId: z.string(), datasetRevision: z.string().nullable(),
     ids: z.array(z.string()), controls: z.record(z.string(), z.union([z.string(), z.boolean(), z.array(z.string())])),
   }),
-  z.strictObject({ reasonCode: z.enum(incompleteReasons) }),
+  z.strictObject({ reasonCode: z.enum(incompleteReasons), rawSettledUrl: z.string().max(4096).nullable() }),
 ]);
 
 export function encodeReplayFrame(payload: unknown): Buffer {
@@ -106,7 +106,8 @@ export async function runReplayWorker(args: string[], request: Buffer, timeoutMs
   }
 }
 
-export async function replay(contract: ShareableContract, url: string, signal: AbortSignal): Promise<Snapshot> {
+export async function replay(contract: ShareableContract, url: string, signal: AbortSignal,
+  captureSettledUrl: (url: string) => void): Promise<Snapshot> {
   const value = await runReplayWorker(
     [fileURLToPath(new URL("./replayWorker.js", import.meta.url))],
     encodeReplayFrame({ contract, url }),
@@ -115,6 +116,10 @@ export async function replay(contract: ShareableContract, url: string, signal: A
   );
   const result = resultSchema.safeParse(value);
   if (!result.success) throw toSanitizedOutcomeError(undefined);
-  if ("reasonCode" in result.data) throw toSanitizedOutcomeError(undefined, result.data.reasonCode);
+  if ("reasonCode" in result.data) {
+    if (result.data.rawSettledUrl !== null) captureSettledUrl(result.data.rawSettledUrl);
+    throw toSanitizedOutcomeError(undefined, result.data.reasonCode);
+  }
+  captureSettledUrl(result.data.href);
   return result.data;
 }

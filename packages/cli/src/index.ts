@@ -17,13 +17,13 @@ async function check(path: string): Promise<FidelityReportV1> {
     try {
       if (browser.version() !== "160.0.8195.19") return incompleteReport("navigation_failed");
       const context = await createGuardedSenderContext(browser, contract.nonIdentitySettings);
-      return await checkShareable(await context.newPage(), contract);
+      return await checkShareable(await context.newPage(), contract, () => context.close());
     } finally {
       await browser.close();
     }
   } catch (error) {
     const outcome = toSanitizedOutcomeError(error);
-    return incompleteReport("reasonCode" in outcome ? outcome.reasonCode : "navigation_failed");
+    return outcome.report ?? incompleteReport("reasonCode" in outcome ? outcome.reasonCode : "navigation_failed");
   }
 }
 
