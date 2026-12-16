@@ -5,8 +5,10 @@
   "engines": { "node": ">=20" },
   "workspaces": ["packages/core", "packages/cli", "apps/demo", "fixtures"],
   "scripts": {
+    "build": "tsc -p packages/core && tsc -p packages/cli",
+    "pretest": "npm run build",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "npm run build && tsc --noEmit"
   },
   "devDependencies": {
     "@playwright/test": "1.66.0",

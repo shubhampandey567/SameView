@@ -46,6 +46,15 @@ Chronological milestone slots. Keep future stages empty until their work is comp
 - Fixture compatibility: Rewrote the route expression in the multi-hop scenario config to preserve its accepted paths and queries under the nested-quantifier rule.
 - Verification: Observed failing Vitest regressions before implementing the boundaries and fixes. `npm test` passed all 87 tests, including the sandboxed Chromium sender-context check. `npm run typecheck` and `openspec validate "sameview-mvp" --strict --json` passed. Browser-target bundling of the public core entry point passed.
 
+### Task 3.2 — Mode A CLI vertical slice
+
+- Date: 2026-12-16
+- Commit: `feat(stage3): implement Mode A vertical slice, replay CDP lifecycle, LCS compare, and CLI check (Task 3.2)`.
+- Decision: Compare the relative order of common IDs by comparing the two shared-ID projections. For unique IDs this is equivalent to testing whether the LCS covers all common IDs. Run anonymous replay in a separate sandboxed Chromium process with bounded IPC and use Koffi for the Win32 Job Object and Linux child subreaper APIs.
+- Verification: `npm run typecheck`, `npm test` (111 tests), and both Playwright projects passed on Windows and in a non-root Ubuntu 22.04 Playwright container with sandboxed Chromium. Strict OpenSpec validation passed. The replay crash and invalid-IPC regressions initially found surviving descendants, and the abort regression initially reported `navigation_failed`. The fixes passed those regressions and the timeout cleanup check.
+- Cold consumer: Installed the packed core and CLI tarballs in a separate temporary project. `demo-fixed` passed (exit 0), `demo-broken` reported 2 to 7 rows (exit 1), and `demo-deceptive-substitute` reported missing `#108` and extra `#119` at 2 to 2 rows (exit 1).
+- Verification limits: Hosted GitHub Actions and macOS were outside the available verification environment. The Linux dependency audit reported existing Vitest development-dependency advisories and found zero production advisories.
+
 ## Stage 4 — Export, CI evidence, and release gates
 - Date: TBD
 - SHA: TBD

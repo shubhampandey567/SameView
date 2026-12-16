@@ -7,3 +7,5 @@ export {
   matchesDenyPatterns, matchesPublishableId, MAX_REGEX_INPUT_CHARS,
 } from "./regexPolicy.js";
 export { createGuardedSenderContext } from "./senderContext.js";
+export { compareIds } from "./compare.js";
+export { checkShareable, incompleteReport } from "./check.js";
