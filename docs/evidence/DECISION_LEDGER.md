@@ -21,6 +21,20 @@ Chronological milestone slots. Keep future stages empty until their work is comp
 - Rejected suggestions: none recorded.
 - Verification: `npm test` passed all 13 tests across 2 files. The fixture suite checks all 105 catalog entries, pinned Chromium DOM and storage truth, loopback HTTP headers and redirects, staged evidence and PNG decoding, and listener shutdown. `npm run typecheck` and strict OpenSpec validation passed. Standalone server startup served `/VERSION` as `1.0.0`.
 
+### Task 2.2 — External oracle freeze
+
+- Date: 2026-12-16
+- Oracle SHA: `c4936cd5d60f46d0a973e44452e5a2c218d574b3` in sibling `../sameview-oracle`, against fixture version `1.0.0`.
+- Model / effort: `[gpt-6.2-sol · medium]`
+- Verification: `fixture-truth.spec.ts` passed 16/16, with zero failures, skips, or retries, using Playwright `1.66.0` and sandboxed Chromium headless shell `160.0.8195.19`. All 105 unique scaffold cases match the Decision 4 manifest and the pinned fixture input catalog. Candidate drivers and the Day 14 executions are pending.
+
+### Task 2.3 — Day 7 demand and readiness evidence
+
+- Date: 2026-12-16
+- Model / effort: `[gpt-6.2-sol · medium]`
+- Evidence: The counterbalanced protocol, verified fixture result, and pre-code sample reports are recorded in [the maintainer check](../validation/week1-maintainer-check.md).
+- Gate: Both external maintainer comparisons and the committed Week 2 PR install are awaiting human execution. Task 2.3 remains open, and Task 3.1 remains gated.
+
 ## Stage 3 — Mode A CLI, hardening, demo, and Mode B
 - Date: TBD
 - SHA: TBD
