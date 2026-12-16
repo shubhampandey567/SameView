@@ -181,12 +181,27 @@ test("credentialed sender replays once with a settled anonymous 401 and no inher
   }
 }, 15_000);
 
-test("rejects a promise that settles after the monotonic deadline before the timer runs", async () => {
+test.each(["fulfill", "reject"])("discards operations that %s after the monotonic deadline before the timer runs", async behavior => {
   const deadline = performance.now() + 5;
   await expect(raceWithDeadline(Promise.resolve().then(() => {
     while (performance.now() < deadline) { /* Keep the timer callback queued. */ }
-    throw new Error("Late rejection");
+    if (behavior === "reject") throw new Error("Late rejection");
+    return "late value";
   }), deadline)).rejects.toBeInstanceOf(DeadlineExpired);
+});
+
+test("concurrent hook scopes keep separate evaluation counts and reset locks", async () => {
+  const { resetTestingHooks, takeModeAEvalDelay, withTestingHooks } = await import("../packages/core/dist/testing.js");
+  await Promise.all((["fulfill", "reject"] as const).map(settleBehavior =>
+    withTestingHooks({ modeAEvalDelayOnce: { callIndex: 2, delayMs: 400, settleBehavior } }, async () => {
+      expect(takeModeAEvalDelay()).toBeUndefined();
+      await Promise.resolve();
+      expect(takeModeAEvalDelay()).toEqual({ callIndex: 2, delayMs: 400, settleBehavior });
+      resetTestingHooks();
+      expect(takeModeAEvalDelay()).toBeUndefined();
+      expect(() => withTestingHooks({}, () => {})).toThrow("SameView testing hooks cannot be nested.");
+    })));
+  expect(() => withTestingHooks({}, () => {})).not.toThrow();
 });
 
 test("keeps the CDP guard ahead of a cross-origin redirect", async () => {

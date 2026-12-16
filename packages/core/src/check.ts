@@ -7,7 +7,7 @@ import {
 } from "./contract.js";
 import { attachOutcomeReport, invalidContract, toSanitizedOutcomeError, type IncompleteReason } from "./errors.js";
 import { DeadlineExpired } from "./deadline.js";
-import { phaseDeadline, runSetup, snapshotModeA, validateBrowserSelectors, type Snapshot } from "./modeA.js";
+import { phaseDeadline, runSetup, captureSnapshot, validateBrowserSelectors, type Snapshot } from "./modeA.js";
 import { PageGuard } from "./pageGuard.js";
 import { boundedHttpUrl, compilePolicyRegex, matchesDenyPatterns, matchesPublishableId } from "./regexPolicy.js";
 import { replay } from "./replay.js";
@@ -142,10 +142,10 @@ export async function checkShareable(page: Page, input: unknown,
   return withRetirement(guard, contract, async provenance => {
     await validateBrowserSelectors(guard, contract, deadline);
     await guard.goto(setupUrl.href, deadline);
-    const baseline = await snapshotModeA(guard, contract, deadline, { baseline: true });
+    const baseline = await captureSnapshot(guard, contract, deadline, { baseline: true });
     guard.runtime(deadline);
     await runSetup(guard, contract, deadline);
-    const sender = await snapshotModeA(guard, contract, deadline,
+    const sender = await captureSnapshot(guard, contract, deadline,
       contract.setup.actions.length ? { previousToken: baseline.token } : {});
     return compareReplay(guard, contract, sender, provenance);
   });
@@ -157,7 +157,7 @@ export async function captureCommitToken(page: Page, input: ShareableContract): 
   const guard = await PageGuard.acquire(page, contract, "runtime", deadline);
   try {
     await validateBrowserSelectors(guard, contract, deadline);
-    const snapshot = await snapshotModeA(guard, contract, deadline, { baseline: true });
+    const snapshot = await captureSnapshot(guard, contract, deadline, { baseline: true });
     guard.retainBaseline(contract, snapshot.token);
     return snapshot.token;
   } catch (error) {
@@ -178,7 +178,7 @@ async function diagnoseStorageIllusion(guard: PageGuard, contract: ShareableCont
   const deadline = phaseDeadline(contract);
   try {
     const replacement = await guard.withReload(stamp, sender.href, sender.docId, deadline,
-      () => snapshotModeA(guard, contract, deadline));
+      () => captureSnapshot(guard, contract, deadline));
     if (replacement.datasetRevision !== sender.datasetRevision) return incomplete("dataset_revision_changed");
     return isDeepStrictEqual(sender.controls, replacement.controls) && isDeepStrictEqual(sender.ids, replacement.ids)
       ? { reloadVerdict: "PASS", storageIllusionSuspected: true }
@@ -198,7 +198,7 @@ export async function expectShareable(page: Page, input: ShareableContract, opts
   return withRetirement(guard, contract, async provenance => {
     await validateBrowserSelectors(guard, contract, deadline);
     let acceptedStamp!: ReturnType<PageGuard["stamp"]>;
-    const sender = await snapshotModeA(guard, contract, deadline, {
+    const sender = await captureSnapshot(guard, contract, deadline, {
       ...(options.previousCommitToken !== undefined && { previousToken: options.previousCommitToken }),
       onAccepted: stamp => { acceptedStamp = stamp; },
     });

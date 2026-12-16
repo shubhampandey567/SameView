@@ -64,6 +64,13 @@ Chronological milestone slots. Keep future stages empty until their work is comp
 - Verification: Observed failing tests before implementing the reload, demo, final frame-tree veto and nested worker process attribution. On Windows, `npm run typecheck`, `npm test` (177 tests), `npx playwright test` (36 tests), and strict OpenSpec validation passed. The two-hop 302 test observed both canonical redirects and zero second-origin requests. Demo crash and timeout tests confirmed nested descendant exit and empty stderr.
 - Cold consumer: Installed both packed tarballs offline into a separate temporary consumer and ran `sameview demo` successfully against its bundled fixtures.
 
+### Task 3.4 — Mode B revision snapshots and deadline probes
+
+- Completed 2026-12-17 in `feat(stage3): implement Mode B revisionLocator snapshot loop and deadline probes (Task 3.4)`.
+- Sender, replay, baseline, and reload capture share the monotonic deadline and document promotion checks. Mode B brackets Playwright locators with isolated-world revision reads. The terminal probe recomputes locator errors against live readiness and document identity, and a clean unsettled read clears earlier revision instability.
+- The first regressions reproduced a readiness error without a valid revision, incorrect terminal probing after revision cardinality changed, and premature result validation on an unchanged token. The readiness-cardinality fixture now adds a second readiness marker while keeping one revision marker.
+- `npm run typecheck`, `npm test` (179 tests), `npx playwright test` (92 tests across Chromium and Sentinel), and `openspec validate "sameview-mvp" --strict --json` (1/1) passed on Windows with sandboxed Chromium.
+
 ## Stage 4 — Export, CI evidence, and release gates
 - Date: TBD
 - SHA: TBD

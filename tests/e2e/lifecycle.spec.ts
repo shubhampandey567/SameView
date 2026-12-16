@@ -168,7 +168,11 @@ for (const mode of ["A", "B"] as const) {
         await page.evaluate(cardinality => {
           const root = document.querySelector('[data-testid="queue-root"]')!;
           if (cardinality === 0) root.removeAttribute("data-testid");
-          else root.after(root.cloneNode(true));
+          else {
+            const marker = root.cloneNode(false);
+            marker.textContent = "Second readiness marker";
+            root.after(marker);
+          }
         }, count);
         const error = { reasonCode: count === 0 ? "missing_locator" : "ambiguous_locator" };
         await expect(api.captureCommitToken(page, contract)).rejects.toMatchObject(error);

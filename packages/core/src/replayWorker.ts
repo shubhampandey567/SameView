@@ -1,7 +1,7 @@
 import { chromium } from "playwright";
 import { parseShareableContract } from "./contract.js";
 import { toSanitizedOutcomeError } from "./errors.js";
-import { phaseDeadline, snapshotModeA, validateBrowserSelectors } from "./modeA.js";
+import { phaseDeadline, captureSnapshot, validateBrowserSelectors } from "./modeA.js";
 import { PageGuard } from "./pageGuard.js";
 import { boundedHttpUrl } from "./regexPolicy.js";
 import { encodeReplayFrame, readReplayFrame } from "./replay.js";
@@ -27,7 +27,7 @@ async function run() {
     try {
       await validateBrowserSelectors(guard, contract, deadline);
       rawSettledUrl = await guard.goto(request!.url as string, deadline);
-      return await snapshotModeA(guard, contract, deadline);
+      return await captureSnapshot(guard, contract, deadline);
     } catch (error) {
       primary = guard.closed(error) ? toSanitizedOutcomeError(undefined, "page_closed") : toSanitizedOutcomeError(error);
       throw primary;
