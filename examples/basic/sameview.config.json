@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "1.0",
+  "id": "issues-assignee-filter",
+  "baseOrigin": "http://127.0.0.1:4173",
+  "routePattern": "^/issues$|^/issues\\?.*$",
+  "publishableRoutePattern": true,
+  "setup": { "relativeUrl": "/issues", "actions": [{ "kind": "selectOption", "targetControlId": "assignee", "value": "priya" }] },
+  "readiness": { "locator": { "kind": "testId", "value": "queue-root" }, "settledAttribute": { "name": "data-ready", "equals": "true" }, "commitTokenLocator": { "kind": "testId", "value": "commit-token" }, "exportableSelector": true, "timeoutMs": 5000 },
+  "controls": [{ "id": "assignee", "label": "Assignee", "publishableLabel": true, "type": "select", "locator": { "kind": "testId", "value": "assignee-select" }, "exportableSelector": true, "publishable": { "mode": "exact", "allowedValues": ["priya", "anyone"] } }],
+  "results": { "container": { "kind": "testId", "value": "issue-list" }, "row": { "kind": "testId", "value": "issue-row" }, "idAttribute": "data-id", "exportableSelector": true, "allowEmpty": false, "publishableIds": { "mode": "pattern", "regex": "^#[0-9]{1,6}$" }, "publishableCount": true },
+  "senderPrecondition": { "expectedControls": { "assignee": "priya" }, "expectedResultIds": ["#104", "#108"], "expectedCount": 2 },
+  "datasetRevision": { "locator": { "kind": "testId", "value": "dataset-rev" }, "exportableSelector": true },
+  "publicSafePolicy": { "allowPaths": ["/issues"], "allowQueryParams": { "assignee": ["priya"] }, "allowFragments": ["results"] }
+}
