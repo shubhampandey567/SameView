@@ -27,7 +27,7 @@ async function run() {
     try {
       await validateBrowserSelectors(guard, contract, deadline);
       rawSettledUrl = await guard.goto(request!.url as string, deadline);
-      return await captureSnapshot(guard, contract, deadline);
+      return { ...await captureSnapshot(guard, contract, deadline), redirectedDuringReplay: guard.redirectedDuringNavigation };
     } catch (error) {
       primary = guard.closed(error) ? toSanitizedOutcomeError(undefined, "page_closed") : toSanitizedOutcomeError(error);
       throw primary;

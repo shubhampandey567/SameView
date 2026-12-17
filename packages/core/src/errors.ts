@@ -1,5 +1,5 @@
 
-import type { IncompleteReportV1, MismatchReportV1 } from "./contract.js";
+import type { ExportedSpecPayloadV1, FidelityReportV1, IncompleteReportV1, MismatchReportV1 } from "./contract.js";
 
 export const incompleteReasons = [
   "invalid_contract",
@@ -26,6 +26,15 @@ const reasonCodes: ReadonlySet<unknown> = new Set(incompleteReasons);
 const sanitizedByCore = new WeakSet<object>();
 const incompleteReports = new WeakMap<SameViewIncompleteError, IncompleteReportV1>();
 const mismatchReports = new WeakMap<SameViewAssertionError, MismatchReportV1>();
+const exportPayloads = new WeakMap<FidelityReportV1, ExportedSpecPayloadV1>();
+
+export function bindExportPayload(report: FidelityReportV1, payload: ExportedSpecPayloadV1 | null): void {
+  if (payload) exportPayloads.set(report, payload);
+}
+
+export function getExportedSpecPayload(report: FidelityReportV1): ExportedSpecPayloadV1 | null {
+  return structuredClone(exportPayloads.get(report) ?? null);
+}
 
 export class SameViewIncompleteError extends Error {
   readonly verdict = "INCOMPLETE";
@@ -66,7 +75,13 @@ export class SameViewAssertionError extends Error {
     this.name = "SameViewAssertionError";
   }
 
-  get report(): MismatchReportV1 | undefined { return structuredClone(mismatchReports.get(this)); }
+  get report(): MismatchReportV1 | undefined {
+    const report = mismatchReports.get(this);
+    if (!report) return undefined;
+    const clone = structuredClone(report);
+    bindExportPayload(clone, exportPayloads.get(report) ?? null);
+    return clone;
+  }
 
   get sanitizedByCore(): boolean {
     return sanitizedByCore.has(this);

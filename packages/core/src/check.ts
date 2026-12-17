@@ -1,35 +1,19 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Page } from "playwright";
-import { compareIds } from "./compare.js";
 import {
-  parseExpectShareableOptions, parseShareableContract, type ControlDiff, type ExpectShareableOptions,
+  parseExpectShareableOptions, parseShareableContract, type ExpectShareableOptions,
   type FidelityReportV1, type IncompleteReportV1, type PassReportV1, type ReloadDiagnostic, type ShareableContract,
 } from "./contract.js";
-import { attachOutcomeReport, invalidContract, toSanitizedOutcomeError, type IncompleteReason } from "./errors.js";
+import { attachOutcomeReport, bindExportPayload, invalidContract, toSanitizedOutcomeError, type IncompleteReason } from "./errors.js";
 import { DeadlineExpired } from "./deadline.js";
 import { phaseDeadline, runSetup, captureSnapshot, validateBrowserSelectors, type Snapshot } from "./modeA.js";
 import { PageGuard } from "./pageGuard.js";
-import { boundedHttpUrl, compilePolicyRegex, matchesDenyPatterns, matchesPublishableId } from "./regexPolicy.js";
+import { boundedHttpUrl } from "./regexPolicy.js";
 import { replay } from "./replay.js";
 import { assertGuardedPage } from "./senderContext.js";
 import { getTestingHooks } from "./testing.js";
-import { redactPublicUrl } from "./publicUrl.js";
-
-type UrlProvenance = { rawRequestedUrl: string | null; rawSettledUrl: string | null };
-
-function publicUrls(contract: ShareableContract, provenance: UrlProvenance) {
-  const patterns = (contract.publicSafePolicy.denyPatterns ?? []).map(compilePolicyRegex);
-  const denied = (value: string) => matchesDenyPatterns(patterns, value);
-  const { rawRequestedUrl, rawSettledUrl } = provenance;
-  const disclose = (raw: string | null) => raw === null
-    ? null : redactPublicUrl(raw, contract.baseOrigin, contract.publicSafePolicy, denied);
-  const requestedUrl = disclose(rawRequestedUrl);
-  const settledUrl = disclose(rawSettledUrl);
-  const redactedFields: string[] = [];
-  if (rawRequestedUrl !== null && requestedUrl === null) redactedFields.push("requestedUrl");
-  if (rawSettledUrl !== null && settledUrl === null) redactedFields.push("settledUrl");
-  return { requestedUrl, settledUrl, redactedFields };
-}
+import { publicComparison, publicUrls, type UrlProvenance } from "./reporters.js";
+import { projectStandalone } from "./exportProjection.js";
 
 export function incompleteReport(reasonCode: IncompleteReason): IncompleteReportV1 {
   return {
@@ -53,53 +37,19 @@ async function compareReplay(guard: PageGuard, contract: ShareableContract, send
   const controller = new AbortController();
   const onClose = () => controller.abort();
   guard.page.once("close", onClose);
-  let recipient: Snapshot;
   try {
-    recipient = await replay(contract, sender.href, controller.signal, url => { provenance.rawSettledUrl = url; });
+    const recipient = await replay(contract, sender.href, controller.signal, url => { provenance.rawSettledUrl = url; });
+    if (guard.closed()) throw toSanitizedOutcomeError(undefined, "page_closed");
+    if (sender.datasetRevision !== recipient.datasetRevision) throw toSanitizedOutcomeError(undefined, "dataset_revision_changed");
+    const { availability, payload } = await projectStandalone(contract, sender, recipient, recipient.redirectedDuringReplay,
+      url => replay(contract, url, controller.signal, () => {}));
+    if (guard.closed()) throw toSanitizedOutcomeError(undefined, "page_closed");
+    const report = publicComparison(contract, sender, recipient, provenance, availability);
+    bindExportPayload(report, payload);
+    return report;
   } finally {
     guard.page.removeListener("close", onClose);
   }
-  if (guard.closed()) throw toSanitizedOutcomeError(undefined, "page_closed");
-  if (sender.datasetRevision !== recipient.datasetRevision) throw toSanitizedOutcomeError(undefined, "dataset_revision_changed");
-
-  const patterns = (contract.publicSafePolicy.denyPatterns ?? []).map(compilePolicyRegex);
-  const denied = (value: string) => matchesDenyPatterns(patterns, value);
-  const { requestedUrl, settledUrl, redactedFields } = publicUrls(contract, provenance);
-  const controlDiffs: ControlDiff[] = contract.controls.map((control, index) => {
-    const senderValue = sender.controls[control.id]!;
-    const recipientValue = recipient.controls[control.id]!;
-    const rule = control.publishable;
-    const approved = (value: typeof senderValue) => Boolean(rule &&
-      rule.allowedValues.some(allowed => isDeepStrictEqual(allowed, value)) &&
-      (Array.isArray(value) ? value.every(item => !denied(item)) : !denied(String(value))));
-    const controlKey = "control-" + (index + 1);
-    const label = control.publishableLabel && !denied(control.label) ? control.label : "[REDACTED]";
-    if (label === "[REDACTED]" || !approved(senderValue) || !approved(recipientValue)) redactedFields.push(controlKey);
-    return {
-      controlKey, type: control.type, label, matched: isDeepStrictEqual(senderValue, recipientValue),
-      senderValue: approved(senderValue) ? senderValue : "[REDACTED]",
-      recipientValue: approved(recipientValue) ? recipientValue : "[REDACTED]",
-    };
-  });
-  const diff = compareIds(sender.ids, recipient.ids);
-  const rule = contract.results.publishableIds;
-  const idPattern = rule && rule.mode === "pattern" ? compilePolicyRegex(rule.regex) : null;
-  const counts = contract.results.publishableCount === true;
-  const ids = counts && [...sender.ids, ...recipient.ids].every(id => !denied(id) && rule &&
-    (rule.mode === "exact" ? rule.allowedIds.includes(id) : matchesPublishableId(idPattern!, id)));
-  if (!counts || !ids) redactedFields.push("idDiff");
-  return {
-    schemaVersion: "1.0", verdict: diff.matched && controlDiffs.every(control => control.matched) ? "PASS" : "MISMATCH",
-    reasonCode: null, requestedUrl, settledUrl, controlDiffs, redactedFields,
-    exportAvailable: false, exportUnavailableReason: "non_publishable_export_data",
-    idDiff: {
-      matched: diff.matched, senderCount: counts ? diff.senderCount : null, recipientCount: counts ? diff.recipientCount : null,
-      missingCount: counts ? diff.missingCount : null, extraCount: counts ? diff.extraCount : null,
-      missingIds: ids ? diff.missingIds : null, extraIds: ids ? diff.extraIds : null,
-      senderIds: ids ? diff.senderIds : null, recipientIds: ids ? diff.recipientIds : null,
-      orderMismatch: counts ? diff.orderMismatch : null,
-    },
-  };
 }
 
 function guardOutcome(guard: PageGuard, error: unknown) {

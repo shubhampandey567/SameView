@@ -100,11 +100,14 @@ export class PageGuard {
 
   private invalidServiceWorker = false;
   private sawTargetClosedError = false;
+  private sawMainFrameRedirect = false;
   private liveMainFrameUrl = "";
   private liveMainFrameLoaderId = "";
   private isolatedUniqueContextId = "";
   private generation = 0;
   private reloadNavigation: ReloadNavigation | null = null;
+
+  get redirectedDuringNavigation(): boolean { return this.sawMainFrameRedirect; }
 
   private constructor(readonly page: Page) {
     page.once("close", () => {
@@ -394,6 +397,7 @@ export class PageGuard {
     fetchSession.once("close", () => this.sessionClosed());
     fetchSession.on("Network.requestWillBeSent", event => {
       if (event.frameId !== this.mainFrameId || event.type !== "Document") return;
+      if (event.redirectResponse) this.sawMainFrameRedirect = true;
       this.reloadNavigation?.documentRequested(event.loaderId, event.requestId);
       if (this.activeFetchMode === "idle_passthrough" && !this.retiredLoaderIds.has(event.loaderId) &&
           !this.retiredDocumentNetworkIds.has(event.requestId)) {
