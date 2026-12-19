@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
@@ -85,7 +85,9 @@ test("serves two exact 302 hops with a separately observed destination", async (
 });
 
 test("pins one input per Decision 4 case and resolves all fixture builds", async () => {
-  const design = readFileSync(new URL("../openspec/changes/sameview-mvp/design.md", import.meta.url), "utf8");
+  const activeDesign = new URL("../openspec/changes/sameview-mvp/design.md", import.meta.url);
+  const archivedDesign = new URL("../openspec/changes/archive/2026-12-19-sameview-mvp/design.md", import.meta.url);
+  const design = readFileSync(existsSync(activeDesign) ? activeDesign : archivedDesign, "utf8");
   const ids = [...design.split("### Decision 4:")[1]!.matchAll(/^\| `([^`]+)` \|/gm)].map((match) => match[1]);
   expect(ids).toHaveLength(105);
   expect(Object.keys(oracleCases).sort()).toEqual(ids.sort());
