@@ -51,14 +51,14 @@ The 29.748-second measurement spans packed tarball staging through a fresh stand
 - **Task 4.1 platform limits:** Windows could not provision the hardened NTFS test volume; Docker Desktop lacked `CONFIG_UNICODE` for casefold ext4; Darwin was unavailable. Supported Linux checks ran in a pinned non-root Playwright container. Windows packed CLI was not claimed as passing because POSIX ancestry checks fail closed there.
 - **Task 4.2 / 5.1 hosted gates:** Hosted Linux CI has not run. The oracle repository has no configured remote; the workflow requires `SAMEVIEW_ORACLE_REPOSITORY` and fails if checkout is absent. All 30 hosted repetitions remain pending.
 - **Task 6.1 model override:** Requested reviewer configuration was `gpt-6.2-sol · medium`; runtime configuration was not independently verifiable. The five pre-source dispositions and later source confirmation are recorded in the ledger.
-- **Task 7.1 release constraints:** The Vercel CLI was not logged in; GitHub remote publication, npm publication, and external maintainer PR retention require human credentials/actions. No Live URL is available or claimed.
+- **Task 7.1 release constraints:** Vercel CLI returned HTTP 402 fair-use block. `apps/demo/out` is configured for GitHub Pages at https://shubhampandey567.github.io/SameView/; workflow deployment runs on push to `main` or manual dispatch.
 - **Rejected suggestions:** No formal rejected-suggestion entries were recorded in the stage ledger. Technical decisions and alternatives considered are documented with their stages; this pack does not invent rejected proposals.
 
 ## Honest Pending External Human Items
 
 - Task 2.3: two maintainer trials, paired diagnosis/correctness/timing evidence, named trial owner, and scheduled Week 2 PR install commitment.
 - GitHub: push `main` and `v0.1.0` tag to the configured remote.
-- Vercel: deploy `apps/demo/out` and record the live URL.
+- GitHub Pages: push `main` or run the workflow manually to deploy `apps/demo/out`.
 - npm: publish the package.
 - Hosted CI: execute the configured 30-repetition matrix after the external oracle remote is available.
 - Task 4.1: unavailable NTFS, Darwin, and casefold-ext4 platform checks.

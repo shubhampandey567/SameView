@@ -36,7 +36,7 @@ export function VerifyVariantReport(variant: DemoVariantKey, report: FidelityRep
 }
 async function fetchBytes(path: string, digest?: string) {
   let response: Response;
-  try { response = await fetch(path, { redirect: "error", cache: "no-store" }); }
+  try { response = await fetch((process.env.NEXT_PUBLIC_BASE_PATH || "") + path, { redirect: "error", cache: "no-store" }); }
   catch { throw new Error("Fetch failure " + path); }
   if (!response.ok || response.redirected || new URL(response.url).origin !== location.origin)
     throw new Error("Fetch failure " + response.status + " " + path);

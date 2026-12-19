@@ -159,7 +159,7 @@ Edge findings / escalation:
   - [ ] Deploy the built static site to Vercel Live: `vercel deploy apps/demo/out --prod` (Vercel CLI is not logged in).
   - [ ] Publish the package to npm: `npm publish`.
   - [ ] Install the check on an external maintainer PR and retain it through the next maintainer PR; no external PR retention evidence exists yet.
-- External status: GitHub remote push/release, live Vercel deployment, npm registry publication, and external maintainer PR retention are pending human execution. No Live URL or external PR is claimed.
+- External status: Vercel CLI returned HTTP 402 fair-use block. Configure `apps/demo/out` for GitHub Pages at https://shubhampandey567.github.io/SameView/; deployment is via the Pages workflow on push to `main` or manual dispatch. GitHub remote push/release, npm registry publication, and external maintainer PR retention remain pending.
 - Escalation triggers: any post-tag source change requires rebuilding evidence and retagging a new release commit; any mismatch in manifest SHA/fixture version or variant digests blocks deployment.
 - Rejected suggestions: none.
 - Verification: static demo build passed; cold tarball staging passed; evidence auditor passed (`ok: true`, five variants); strict OpenSpec validation passed 1/1. Commit `2b4ffbd` and annotated tag `v0.1.0` created.
@@ -177,4 +177,4 @@ Edge findings / escalation:
 - Decision: Compile `CODEX_EVIDENCE_PACK.md` from this ledger and the complete main-branch commit history. Preserve unresolved human, hosted, and platform gates as pending; mark only Task 8.2 complete.
 - Cleanup: Removed `.sameview-rc-consumer/` and `.sameview-rc-work/` with Node `fs.rmSync` as requested.
 - Verification: Strict OpenSpec validation and archive recorded in the final evidence pack/commit. Delta specs synced to `openspec/specs/` before archive.
-- Pending: Task 2.3 maintainer trials; Task 4.1 unavailable platform checks; GitHub push, live Vercel deployment, npm publish, and all 30 hosted CI repetitions.
+- Pending: Task 2.3 maintainer trials; Task 4.1 unavailable platform checks; GitHub push, Pages workflow deployment, npm publish, and all 30 hosted CI repetitions.
