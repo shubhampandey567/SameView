@@ -21,11 +21,9 @@ jobs:
       - run: npm ci
       - run: npx playwright install chromium --with-deps
       - run: npm run typecheck
+      - run: npm --workspace apps/demo run build
       - run: npm test
       - run: npx playwright test
-      - run: npm --workspace apps/demo run build
-        env:
-          NEXT_PUBLIC_BASE_PATH: /SameView
 
   oracle-matrix:
     needs: verify
