@@ -8,6 +8,10 @@ permissions:
 jobs:
   candidate:
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        repetition: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
     env:
       NEXT_PUBLIC_EXPECTED_COMMIT_SHA: ${{ github.sha }}
       SAMEVIEW_CONSUMER_DIR: ${{ runner.temp }}/sameview-consumer
@@ -25,13 +29,18 @@ jobs:
       - run: npm run build
       - run: node apps/demo/scripts/stage-consumer.mjs
       - run: echo "NEXT_PUBLIC_EXPECTED_FIXTURE_VERSION=$(cat fixtures/oracle-builds/VERSION)" >> "$GITHUB_ENV"
-      # The oracle is independently frozen. Configure its repository once it is published.
+      # The independently frozen oracle driver must be available for every repetition.
+      - name: Require external oracle repository
+        if: vars.SAMEVIEW_ORACLE_REPOSITORY == ''
+        run: |
+          echo "::error::Set SAMEVIEW_ORACLE_REPOSITORY to the published oracle repository."
+          exit 1
       - name: Check out external oracle
         if: vars.SAMEVIEW_ORACLE_REPOSITORY != ''
         uses: actions/checkout@v4
         with:
           repository: ${{ vars.SAMEVIEW_ORACLE_REPOSITORY }}
-          ref: c4936cd5d60f46d0a973e44452e5a2c218d574b3
+          ref: 5141e8dc36f633708fa8729059776f4554bebbe7
           path: oracle-checkout
           persist-credentials: false
       - name: Install external oracle outside workspace
