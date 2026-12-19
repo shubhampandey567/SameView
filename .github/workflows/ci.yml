@@ -6,16 +6,39 @@ permissions:
   contents: read
 
 jobs:
-  mode-a:
+  candidate:
     runs-on: ubuntu-22.04
+    env:
+      NEXT_PUBLIC_EXPECTED_COMMIT_SHA: ${{ github.sha }}
+      SAMEVIEW_CONSUMER_DIR: ${{ runner.temp }}/sameview-consumer
+      NEXT_TELEMETRY_DISABLED: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - run: npx playwright install chromium --with-deps
-      - run: npm test
-      - run: npm run typecheck
-      - run: npx playwright test
+      - run: npm run build
+      - run: node apps/demo/scripts/stage-consumer.mjs
+      - run: echo "NEXT_PUBLIC_EXPECTED_FIXTURE_VERSION=$(cat fixtures/oracle-builds/VERSION)" >> "$GITHUB_ENV"
+      # The oracle is independently frozen. Configure its repository once it is published.
+      - name: Check out external oracle
+        if: vars.SAMEVIEW_ORACLE_REPOSITORY != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.SAMEVIEW_ORACLE_REPOSITORY }}
+          ref: c4936cd5d60f46d0a973e44452e5a2c218d574b3
+          path: oracle-checkout
+          persist-credentials: false
+      - name: Install external oracle outside workspace
+        if: vars.SAMEVIEW_ORACLE_REPOSITORY != ''
+        run: |
+          mv oracle-checkout ../sameview-oracle
+          cd ../sameview-oracle
+          npm ci
+      - name: Isolated candidate browser checks
+        run: bash .github/scripts/isolated-browser-checks.sh

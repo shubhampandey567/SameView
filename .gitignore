@@ -8,3 +8,7 @@ coverage/
 *.sameview.lock
 *.tmp
 .env*
+apps/demo/out/
+apps/demo/public/ci-evidence/
+apps/demo/next-env.d.ts
+*.tsbuildinfo

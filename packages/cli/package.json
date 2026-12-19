@@ -4,5 +4,6 @@
   "private": true,
   "type": "module",
   "bin": { "sameview": "./dist/index.js" },
+  "files": ["dist"],
   "dependencies": { "sameview": "*", "playwright": "1.66.0", "koffi": "3.5.0" }
 }
