@@ -156,9 +156,8 @@ Edge findings / escalation:
 - Verification: TBD
 
 ## Stage 8 — Scheduled evidence drift check
-- Date: TBD
-- SHA: TBD
-- Model / effort: TBD
-- Escalation triggers: TBD
-- Rejected suggestions: TBD
-- Verification: TBD
+- Date: 2026-12-19
+- Task: 8.1 — scheduled CI manifest drift audit.
+- Decision: Add a daily GitHub Actions schedule (06:00 UTC) and manual dispatch for the CI evidence manifest auditor. The post-release Codex Automation schedule is documented as: daily at 06:00 UTC, run `node apps/demo/scripts/audit-ci-manifest.mjs` with expected release commit SHA and fixture version, then report manifest drifts.
+- Stale fixture: `stale-manifest-fixture` is constructed in a temporary directory by copying valid generated evidence, then altering commit SHA and the `broken` report digest; the test asserts the exact `broken` variant and expected/actual SHA.
+- Verification: `npm run typecheck`, `npx vitest run tests/drift-audit.test.ts` (2 passed), and `openspec validate "sameview-mvp" --strict --json` passed. `git diff --check` passed.
