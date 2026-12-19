@@ -98,12 +98,13 @@ Chronological milestone slots. Keep future stages empty until their work is comp
 - Verification limits: Hosted Linux CI has not run in this session. The local external oracle at c4936cd5d60f46d0a973e44452e5a2c218d574b3 has only frozen case definitions and deliberately failing pending candidate drivers. Its remote is not configured. The workflow accepts the external repository via SAMEVIEW_ORACLE_REPOSITORY and reports the gate pending when it is absent. Day 14 oracle repetitions, external-URL and maintainer-PR execution remain pending. The Task 2.3 maintainer comparisons and scheduled trial commitment remain deferred to the post-build launch checklist by orchestrator authorization.
 
 ## Stage 5 — Demo polish and contributor fixture
-- Date: TBD
-- SHA: TBD
-- Model / effort: TBD
-- Escalation triggers: TBD
-- Rejected suggestions: TBD
-- Verification: TBD
+- Date: 2026-12-19
+- Task: 5.3 — contributor fixture workflow
+- Model / effort: `[gpt-6-luna · low]`
+- Decision: Keep the frozen Decision 4 catalog and pinned HTTP build unchanged. Add a contributor guide and skill, then demonstrate the workflow with a clean-recipient browser fixture bundle using the real pinned loopback server. No files under `packages/core` were changed.
+- Escalation triggers: none.
+- Rejected suggestions: none.
+- Verification: `npx playwright test tests/e2e/clean-recipient-fixture.spec.ts` passed (1/1) in sandboxed Chromium; `npm test` passed (198 passed, 33 skipped); `openspec validate "sameview-mvp" --strict --json` passed (1/1). Commit: Task 5.3 contributor fixture.
 
 ## Stage 6 — Blinded independent review
 - Date: TBD
