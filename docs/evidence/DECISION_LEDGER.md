@@ -79,6 +79,15 @@ Chronological milestone slots. Keep future stages empty until their work is comp
 - Rejected suggestions: TBD
 - Verification: TBD
 
+### Task 4.1 — CLI export and report publication
+
+- Date: 2026-12-17
+- Decision: Keep the existing core report and verdict contracts. The CLI verifies the literal ancestry before reading config, holds the export lock through the browser check, then writes the optional report under its own lock. The failure envelope uses closed codes and only permits an approved basename on write and unlink faults.
+- Native trust: Reuse Koffi for Win32 file and NTFS security metadata, Darwin ACLs, and Linux filesystem flags. Stage 2 reads the already verified config handle. Output files use exclusive creation, private permissions, a durable lock nonce, and handle-to-path identity checks before removal or publication. The trust boundary excludes unprivileged third parties. Same-UID writers and administrators share the trusted identity boundary.
+- Test fixtures: Positive CLI tests need a trusted ancestry. On POSIX they default to the working directory. On Windows they use `SAMEVIEW_TRUSTED_TEST_ROOT` on a hardened local NTFS volume whose root and descendants pass the trust profile. Native Win32 handle, ACL, hard-link, and namespace tests also run on the default Windows machine.
+- Verification: `npm run typecheck`, `npx playwright test` (47 passed), and `openspec validate "sameview-mvp" --strict --json` passed. `npm test` passed on Windows (198 passed, 33 skipped) and in `mcr.microsoft.com/playwright:v1.66.0-jammy` as a non-root user with sandboxed Chromium (227 passed, 4 skipped). Additional Linux tests passed on an ext4 directory with clear filesystem flags and a ramfs directory with unverified lookup semantics. A separate Linux consumer installed both npm tarballs and completed `--export-spec` and `--markdown --out` with a `PASS` verdict and JSON stdout.
+- Verification limits: This session could not create the hardened NTFS volume because Windows denied VHD provisioning. The Docker Desktop kernel rejected mounting casefold-enabled ext4 because it lacks `CONFIG_UNICODE`. Darwin is unavailable in this session. Task 4.1 remains open for these platform checks. The Task 2.3 maintainer trials remain in the post-build launch checklist.
+
 ## Stage 5 — Demo polish and contributor fixture
 - Date: TBD
 - SHA: TBD

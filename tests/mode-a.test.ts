@@ -14,6 +14,8 @@ import { raceWithDeadline, DeadlineExpired } from "../packages/core/src/deadline
 import { Readable } from "node:stream";
 
 const run = promisify(execFile);
+const cliFixtureRoot = process.env.SAMEVIEW_TRUSTED_TEST_ROOT ?? process.cwd();
+const missingTrustedVolume = process.platform === "win32" && !process.env.SAMEVIEW_TRUSTED_TEST_ROOT;
 
 test("offline demo verifies each pinned variant and reports its verdict, control and chip", async () => {
   const { stdout, stderr } = await run(process.execPath, ["packages/cli/dist/index.js", "demo"], { timeout: 45_000 });
@@ -93,14 +95,14 @@ test.each(["crash", "timeout"])("offline demo suppresses child %s stderr and con
   }
 }, 55_000);
 
-test.each([
+test.skipIf(missingTrustedVolume).each([
   ["demo-fixed", 0, "PASS", [], [], false],
   ["demo-broken", 1, "MISMATCH", [], ["#102", "#111", "#114", "#119", "#122"], false],
   ["demo-deceptive-substitute", 1, "MISMATCH", ["#108"], ["#119"], false],
   ["order-swap", 1, "MISMATCH", [], [], true],
 ] as const)("sameview check %s", async (id, code, verdict, missingIds, extraIds, orderMismatch) => {
   const server = await startFixtureServer({ port: 0, build: oracleCases[id].build });
-  const directory = await mkdtemp(join(tmpdir(), "sameview-mode-a-"));
+  const directory = await mkdtemp(join(cliFixtureRoot, "sameview-mode-a-"));
   try {
     const config = join(directory, id + ".json");
     await writeFile(config, JSON.stringify(fixtureConfig(id, server.origin)));
@@ -122,10 +124,10 @@ test.each([
   }
 }, 25_000);
 
-test("sameview check blocks a cross-origin redirect during recipient replay", async () => {
+test.skipIf(missingTrustedVolume)("sameview check blocks a cross-origin redirect during recipient replay", async () => {
   const id = "redirect-multihop-blocked";
   const server = await startFixtureServer({ port: 0, build: oracleCases[id].build });
-  const directory = await mkdtemp(join(tmpdir(), "sameview-mode-a-"));
+  const directory = await mkdtemp(join(cliFixtureRoot, "sameview-mode-a-"));
   try {
     const config = join(directory, id + ".json");
     await writeFile(config, JSON.stringify(fixtureConfig(id, server.origin)));

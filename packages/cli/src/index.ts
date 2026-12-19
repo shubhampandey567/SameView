@@ -1,19 +1,12 @@
 #!/usr/bin/env node
-import { readFile } from "node:fs/promises";
 import { chromium } from "playwright";
-import { checkShareable, createGuardedSenderContext, incompleteReport, parseShareableContract,
-  toSanitizedOutcomeError, type FidelityReportV1 } from "sameview";
+import { checkShareable, createGuardedSenderContext, incompleteReport,
+  toSanitizedOutcomeError, type FidelityReportV1, type ShareableContract } from "sameview";
+import { checkCommand } from "./checkCommand.js";
 import { demo } from "./demo.js";
 
-async function check(path: string): Promise<FidelityReportV1> {
-  let input: unknown;
+async function check(contract: ShareableContract): Promise<FidelityReportV1> {
   try {
-    input = JSON.parse(await readFile(path, "utf8"));
-  } catch {
-    return incompleteReport("config_load_failed");
-  }
-  try {
-    const contract = parseShareableContract(input);
     const browser = await chromium.launch({ headless: true, chromiumSandbox: true });
     try {
       if (browser.version() !== "160.0.8195.19") return incompleteReport("navigation_failed");
@@ -28,9 +21,14 @@ async function check(path: string): Promise<FidelityReportV1> {
   }
 }
 
-const [command, path, ...args] = process.argv.slice(2);
-const isDemo = command === "demo" && path === undefined;
-const report = isDemo ? await demo()
-  : command === "check" && path && args.length === 0 ? await check(path) : incompleteReport("invalid_contract");
-console.log(JSON.stringify(isDemo ? report : { ...report, cliReportStatus: "none", cliExportStatus: "none" }));
-process.exitCode = report.verdict === "PASS" ? 0 : report.verdict === "MISMATCH" ? 1 : 2;
+const [command, ...args] = process.argv.slice(2);
+if (command === "demo" && args.length === 0) {
+  const report = await demo();
+  console.log(JSON.stringify(report));
+  process.exitCode = report.verdict === "PASS" ? 0 : 2;
+} else {
+  const result = await checkCommand(command === "check" ? args : [], check);
+  process.stdout.write(result.stdout.endsWith("\n") ? result.stdout : result.stdout + "\n");
+  for (const line of result.stderr) process.stderr.write(line + "\n");
+  process.exitCode = result.exitCode;
+}

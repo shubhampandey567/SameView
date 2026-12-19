@@ -223,9 +223,9 @@ test("Markdown permits only approved URL links even in nested tokens", () => {
   }
 });
 
-test("sentinel-seeded CLI JSON and stderr suppress private source strings", async () => {
+test.skipIf(process.platform === "win32" && !process.env.SAMEVIEW_TRUSTED_TEST_ROOT)("sentinel-seeded CLI JSON and stderr suppress private source strings", async () => {
   const server = await startFixtureServer({ port: 0, build: "sentinel" });
-  const directory = await mkdtemp(join(tmpdir(), "reports-sentinel-"));
+  const directory = await mkdtemp(join(process.env.SAMEVIEW_TRUSTED_TEST_ROOT ?? process.cwd(), "reports-sentinel-"));
   try {
     const input = fixtureConfig("sec-sentinel-errors-reports", server.origin);
     const config = join(directory, "config.json");
