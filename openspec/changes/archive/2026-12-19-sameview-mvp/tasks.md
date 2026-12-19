@@ -40,7 +40,7 @@
 ## 8. Stage 8 — Scheduled Drift Automation & Final Evidence Pack (Days 28–30)
 
 - [x] 8.1 `[gpt-6.2-sol · medium]` Configure scheduled Codex Automation auditing post-release CI manifests and prove drift detection against a **labeled stale-manifest fixture** (capturing exact drifted variant + mismatched SHA diagnosis).
-- [ ] 8.2 `[gpt-6-luna · low]` Compile final `CODEX_EVIDENCE_PACK.md` connecting the single external anchor issue end-to-end across Stages 1–8 (ledger, escalation/rejection log, Day 7 paired timings & Day 14 install-to-diff onboarding timing, maintainer PRs, cold-install logs, Vercel Live URL, tagged release, skill fixture, scheduled automation capture, and official entrant-brief verification).
+- [x] 8.2 `[gpt-6-luna · low]` Compile final `CODEX_EVIDENCE_PACK.md` connecting the single external anchor issue end-to-end across Stages 1–8 (ledger, escalation/rejection log, Day 7 paired timings & Day 14 install-to-diff onboarding timing, maintainer PRs, cold-install logs, Vercel Live URL, tagged release, skill fixture, scheduled automation capture, and official entrant-brief verification).
 
 ## Workflow follow-up
 

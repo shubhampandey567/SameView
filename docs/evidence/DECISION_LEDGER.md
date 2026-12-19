@@ -170,3 +170,11 @@ Edge findings / escalation:
 - Decision: Add a daily GitHub Actions schedule (06:00 UTC) and manual dispatch for the CI evidence manifest auditor. The post-release Codex Automation schedule is documented as: daily at 06:00 UTC, run `node apps/demo/scripts/audit-ci-manifest.mjs` with expected release commit SHA and fixture version, then report manifest drifts.
 - Stale fixture: `stale-manifest-fixture` is constructed in a temporary directory by copying valid generated evidence, then altering commit SHA and the `broken` report digest; the test asserts the exact `broken` variant and expected/actual SHA.
 - Verification: `npm run typecheck`, `npx vitest run tests/drift-audit.test.ts` (2 passed), and `openspec validate "sameview-mvp" --strict --json` passed. `git diff --check` passed.
+
+### Task 8.2 — Final evidence pack, cleanup, and archive
+- Date: 2026-12-19
+- Model / effort: `[gpt-6-luna · low]`
+- Decision: Compile `CODEX_EVIDENCE_PACK.md` from this ledger and the complete main-branch commit history. Preserve unresolved human, hosted, and platform gates as pending; mark only Task 8.2 complete.
+- Cleanup: Removed `.sameview-rc-consumer/` and `.sameview-rc-work/` with Node `fs.rmSync` as requested.
+- Verification: Strict OpenSpec validation and archive recorded in the final evidence pack/commit. Delta specs synced to `openspec/specs/` before archive.
+- Pending: Task 2.3 maintainer trials; Task 4.1 unavailable platform checks; GitHub push, live Vercel deployment, npm publish, and all 30 hosted CI repetitions.
