@@ -2,6 +2,12 @@
 
 SameView checks whether a browser view survives sharing and replay. It includes the `sameview` CLI, a TypeScript library, pinned browser fixtures, and a static evidence demo.
 
+## Links
+
+- **Live Demo:** [https://shubhampandey567.github.io/SameView/](https://shubhampandey567.github.io/SameView/)
+- **Codex Evidence Pack:** [`CODEX_EVIDENCE_PACK.md`](CODEX_EVIDENCE_PACK.md)
+- **Agent Governance:** [`AGENTS.md`](AGENTS.md) · [`docs/evidence/DECISION_LEDGER.md`](docs/evidence/DECISION_LEDGER.md)
+
 ## Quickstart
 
 Requires Node.js 20 or newer.
@@ -15,14 +21,6 @@ npm test
 
 The canonical consumer configuration is [`examples/basic/sameview.config.json`](examples/basic/sameview.config.json). Run a check with `npx sameview check examples/basic/sameview.config.json` after installing the package in a consumer project.
 
-## Release candidate status
+## Published status
 
-Local static build, cold-install tarball smoke, pinned fixture evidence, and the annotated `v0.1.0` tag are verified. The GitHub push, live Vercel deployment, npm publication, and external maintainer PR retention remain pending human execution. Vercel CLI is not logged in.
-
-```sh
-git push origin main --tags
-vercel deploy apps/demo/out --prod
-npm publish
-```
-
-See [`docs/evidence/DECISION_LEDGER.md`](docs/evidence/DECISION_LEDGER.md) for verification details and the external launch checklist.
+The public GitHub repository ([`shubhampandey567/SameView`](https://github.com/shubhampandey567/SameView)), `v0.1.0` tag, and live GitHub Pages demo are published. Vercel returned an HTTP 402 fair-use block. npm publish, hosted 30x oracle CI (pending `SAMEVIEW_ORACLE_REPOSITORY`), and Task 2.3 human maintainer trials remain open.
