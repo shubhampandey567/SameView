@@ -23,5 +23,5 @@ Pin Playwright and @playwright/test to 1.66.0 and re2js to 2.11.0. Use TypeScrip
 ## Verification
 - `npm test`
 - `npm run typecheck`
-- `openspec validate "sameview-mvp" --strict --json`
+- `openspec validate --all --strict --json`
 - `git status --short --branch`

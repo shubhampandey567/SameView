@@ -53,7 +53,7 @@ export default function Page() {
     setLink(url.href);
   }
   return <main>
-    <header><a href="/">SameView</a><span>Shareable URL · View fidelity</span></header>
+    <header><a href={(process.env.NEXT_PUBLIC_BASE_PATH || "") + "/"}>SameView</a><span>Shareable URL · View fidelity</span><a href="https://github.com/shubhampandey567/SameView">GitHub</a></header>
     <section className="intro"><p className="eyebrow">Public Demo Workspace · Seed v1</p><h1>Same link. Same view?</h1><p>Filter the queue to Priya, then open a clean recipient link to compare the result.</p></section>
     <nav aria-label="Demo variants">{variants.map(variant => <a key={variant} href={"?mode="+variant} aria-current={mode===variant?"page":undefined}>{variant}</a>)}</nav>
     <section className="panel" data-testid="queue-root" data-ready={ready}>

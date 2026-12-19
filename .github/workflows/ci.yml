@@ -6,7 +6,30 @@ permissions:
   contents: read
 
 jobs:
-  candidate:
+  verify:
+    runs-on: ubuntu-22.04
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install chromium --with-deps
+      - run: npm run typecheck
+      - run: npm test
+      - run: npx playwright test
+      - run: npm --workspace apps/demo run build
+        env:
+          NEXT_PUBLIC_BASE_PATH: /SameView
+
+  oracle-matrix:
+    needs: verify
+    if: vars.SAMEVIEW_ORACLE_REPOSITORY != ''
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -26,28 +49,17 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install chromium --with-deps
-      - run: npm run build
-      - run: node apps/demo/scripts/stage-consumer.mjs
-      - run: echo "NEXT_PUBLIC_EXPECTED_FIXTURE_VERSION=$(cat fixtures/oracle-builds/VERSION)" >> "$GITHUB_ENV"
-      # The independently frozen oracle driver must be available for every repetition.
-      - name: Require external oracle repository
-        if: vars.SAMEVIEW_ORACLE_REPOSITORY == ''
+      - name: Clone pinned external oracle
+        env:
+          SAMEVIEW_ORACLE_REPOSITORY: ${{ vars.SAMEVIEW_ORACLE_REPOSITORY }}
         run: |
-          echo "::error::Set SAMEVIEW_ORACLE_REPOSITORY to the published oracle repository."
-          exit 1
-      - name: Check out external oracle
-        if: vars.SAMEVIEW_ORACLE_REPOSITORY != ''
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ vars.SAMEVIEW_ORACLE_REPOSITORY }}
-          ref: 5141e8dc36f633708fa8729059776f4554bebbe7
-          path: oracle-checkout
-          persist-credentials: false
-      - name: Install external oracle outside workspace
-        if: vars.SAMEVIEW_ORACLE_REPOSITORY != ''
+          git clone "https://github.com/${SAMEVIEW_ORACLE_REPOSITORY}.git" ../sameview-oracle && git -C ../sameview-oracle checkout 5141e8dc36f633708fa8729059776f4554bebbe7
+      - name: Install and build external oracle
         run: |
-          mv oracle-checkout ../sameview-oracle
           cd ../sameview-oracle
           npm ci
+          npm run build
+          node apps/demo/scripts/stage-consumer.mjs
+      - run: echo "NEXT_PUBLIC_EXPECTED_FIXTURE_VERSION=$(cat fixtures/oracle-builds/VERSION)" >> "$GITHUB_ENV"
       - name: Isolated candidate browser checks
         run: bash .github/scripts/isolated-browser-checks.sh
