@@ -21,6 +21,18 @@ test("demo-ci-positive-valid", async ({ page }) => {
   await expect(page.getByTestId("variant-screenshot")).toHaveCount(4);
   for (const image of await page.locator("article img").all()) await expect(image).toHaveAttribute("src", /^blob:/);
 });
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  test(`demo-responsive-${viewport.width}x${viewport.height}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await page.goto(origin);
+    await expect(page.getByTestId("assignee-select")).toBeVisible();
+    await expect(page.getByTestId("status-chip")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Share link" })).toBeVisible();
+    await expect(page.getByTestId("evidence-status")).toHaveText("Verified");
+    await expect(page.getByTestId("evidence-screenshot")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+}
 for (const scenario of ["wrong-IDs-in-deceptive-unfiltered", "invalid PNG bytes", "omitted variant key", "screenshotPath", "screenshotSha256", "manifest 302", "3xx", "bad-sha", "missing-artifact", "wrong-variant", "wrong-fixture", "cross-variant-path", "wrong-verdict", "malformed-report-schema", "wrong-parsed-verdict", "screenshot-digest", "report-digest"]) {
   test("demo-ci-" + scenario, async ({ page }) => {
     const variant = "deceptive-unfiltered";

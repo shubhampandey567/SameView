@@ -99,6 +99,12 @@ Chronological milestone slots. Keep future stages empty until their work is comp
 
 ## Stage 5 — Demo polish and contributor fixture
 - Date: 2026-12-19
+- Task: 5.2 — responsive demo and reload recovery
+- Decision: Add Playwright layout checks at 1440x900 and 390x844 for visible queue controls and verified evidence, with no horizontal document overflow. Existing clean-recipient storage guard, viewer error states, and sender reload recovery remain covered.
+- Verification: `npx playwright test tests/e2e/demo-evidence.spec.ts` passed (26/26); both viewports had no horizontal overflow. No CSS change was needed.
+
+## Stage 5.3 — Contributor fixture
+- Date: 2026-12-19
 - Task: 5.3 — contributor fixture workflow
 - Model / effort: `[gpt-6-luna · low]`
 - Decision: Keep the frozen Decision 4 catalog and pinned HTTP build unchanged. Add a contributor guide and skill, then demonstrate the workflow with a clean-recipient browser fixture bundle using the real pinned loopback server. No files under `packages/core` were changed.
