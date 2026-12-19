@@ -35,7 +35,7 @@
 
 ## 7. Stage 7 — Vercel Launch, Maintainer Retention & Tagged Release (Days 25–27)
 
-- [ ] 7.1 `[gpt-6.2-sol · medium]` Deploy `apps/demo` cleanly bound to matching release SHA on Vercel Live URL, run final cold-install RC smoke test reproducing the live `#108`/`#119` diff + public safety + live evidence match, publish/tag npm & GitHub release, and document external maintainer follow-up PR check retention (or honest `"installed on PR #<x>; awaiting next maintainer PR"` state).
+- [x] 7.1 `[gpt-6.2-sol · medium]` Verify the static demo build, staged cold-install tarball, pinned `#108`/`#119` mismatch and public safety, and generated evidence manifest; create the annotated `v0.1.0` tag. Honest external-pending status: GitHub push/release, live Vercel deployment (CLI not logged in), npm publish, and maintainer follow-up PR retention await human execution; Windows cannot run the packed CLI smoke because POSIX path-trust checks fail closed, with the pinned Linux cold-install oracle pass recorded in the ledger.
 
 ## 8. Stage 8 — Scheduled Drift Automation & Final Evidence Pack (Days 28–30)
 

@@ -148,12 +148,21 @@ Edge findings / escalation:
 - Verification: `npm test` passed (198 passed, 33 skipped, 8/8 suites), including the cold standalone export regression; `npm run typecheck` passed; strict OpenSpec validation passed 1/1. No behavioral change triggered another cold-install RC gate. POSIX-only runtime validation remains supported by the recorded Stage 5.1 Linux evidence; this review ran on Windows.
 
 ## Stage 7 — Release and maintainer retention
-- Date: TBD
-- SHA: TBD
-- Model / effort: TBD
-- Escalation triggers: TBD
-- Rejected suggestions: TBD
-- Verification: TBD
+- Date: 2026-12-19
+- Task: 7.1 — local release candidate smoke and launch checklist.
+- Candidate commit: `2b4ffbd` (`chore(stage7): verify RC smoke, document launch checklist, and prepare v0.1.0 (Task 7.1)`); annotated tag `v0.1.0` points to this release commit.
+- Verified locally: `npm --workspace apps/demo run build` produced static `/`, `/_not-found`, and `/issues` pages; `node apps/demo/scripts/stage-consumer.mjs` completed a cold tarball install; `apps/demo/scripts/audit-ci-manifest.mjs` passed for all five variants with fixture `1.0.0` and the current SHA; the checked-in Stage 5.1 Linux cold-install run passed the packed CLI deceptive-substitute case (`MISMATCH`, missing `#108`, extra `#119`) and public-safety checks. The Windows direct packed-CLI rerun returned `INCOMPLETE/invalid_contract` because the CLI's POSIX path-trust checks fail closed on this host; no Windows CLI pass is claimed.
+- Release checklist (human execution pending):
+  - [x] Local RC build and cold-install tarball staging.
+- [x] `v0.1.0` annotated Git tag created on release commit `2b4ffbd`.
+  - [ ] Push commit and tag to the configured GitHub remote: `git push origin main --tags`
+  - [ ] Deploy the built static site to Vercel Live: `vercel deploy apps/demo/out --prod` (Vercel CLI is not logged in).
+  - [ ] Publish the package to npm: `npm publish`.
+  - [ ] Install the check on an external maintainer PR and retain it through the next maintainer PR; no external PR retention evidence exists yet.
+- External status: GitHub remote push/release, live Vercel deployment, npm registry publication, and external maintainer PR retention are pending human execution. No Live URL or external PR is claimed.
+- Escalation triggers: any post-tag source change requires rebuilding evidence and retagging a new release commit; any mismatch in manifest SHA/fixture version or variant digests blocks deployment.
+- Rejected suggestions: none.
+- Verification: static demo build passed; cold tarball staging passed; evidence auditor passed (`ok: true`, five variants); strict OpenSpec validation passed 1/1. Commit `2b4ffbd` and annotated tag `v0.1.0` created.
 
 ## Stage 8 — Scheduled evidence drift check
 - Date: 2026-12-19
