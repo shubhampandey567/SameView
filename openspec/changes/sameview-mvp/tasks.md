@@ -31,7 +31,7 @@
 
 ## 6. Stage 6 — Independent Blinded Astra Review & Candidate Re-Gating (Days 22–24)
 
-- [ ] 6.1 `[gpt-6.2-astra · high]` Conduct fresh-context blinded `gpt-6.2-astra` review supplying a **sanitized source + behavioral requirements bundle and opaque targets (`case-1..N`)**, keeping fixture paths, URLs, variant names, git history, and Decision 4 oracle answers strictly sealed **until Astra records and freezes a disposition for every opaque case**; land regressions, update `DECISION_LEDGER.md` with escalation triggers & rejected suggestions, and rerun affected cold-install RC smoke gates.
+- [x] 6.1 `[gpt-6.2-sol · medium]` (user override) Conduct fresh-context blinded review supplying a **sanitized source + behavioral requirements bundle and opaque targets (`case-1..N`)**, keeping fixture paths, URLs, variant names, git history, and Decision 4 oracle answers strictly sealed **until the reviewer records and freezes a disposition for every opaque case**; land regressions, update `DECISION_LEDGER.md` with escalation triggers & rejected suggestions, and rerun affected cold-install RC smoke gates.
 
 ## 7. Stage 7 — Vercel Launch, Maintainer Retention & Tagged Release (Days 25–27)
 

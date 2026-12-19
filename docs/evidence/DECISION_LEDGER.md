@@ -122,12 +122,30 @@ Chronological milestone slots. Keep future stages empty until their work is comp
 - Verification: `npx playwright test tests/e2e/clean-recipient-fixture.spec.ts` passed (1/1) in sandboxed Chromium; `npm test` passed (198 passed, 33 skipped); `openspec validate "sameview-mvp" --strict --json` passed (1/1). Commit: Task 5.3 contributor fixture.
 
 ## Stage 6 — Blinded independent review
-- Date: TBD
-- SHA: TBD
-- Model / effort: TBD
-- Escalation triggers: TBD
-- Rejected suggestions: TBD
-- Verification: TBD
+
+### Task 6.1 — Fresh-context blinded review (2026-12-19)
+
+Reviewer configuration requested by user override: `gpt-6.2-sol · medium` (recorded as requested; runtime model/effort not independently verified). Source-only review restricted to the ten named core/CLI files and active change specs. Dispositions recorded before inspecting fixture/oracle artifacts, history, or demo implementation.
+
+| Opaque case | Blinded disposition |
+| --- | --- |
+| case-1 | MISMATCH, CLI exit 1. Assignee control has matched=false, senderValue=priya, recipientValue=anyone when approved. idDiff.matched=false for the intended two-to-seven-row expansion; senderCount=2, recipientCount=7, missingCount=0, extraCount=5, missingIds=[], extraIds=[#102, #111, #114, #119, #122], orderMismatch=false if the original two IDs survive in order. Exact ID membership/order is not implied by row count alone. |
+| case-2 | MISMATCH (exit 1). Assignee matched=true; idDiff.matched=false, senderCount=2, recipientCount=2, missingCount=1, extraCount=1, senderIds=[#104, #108], recipientIds=[#104, #119], missingIds=[#108], extraIds=[#119], orderMismatch=false (shared #104 preserves order). |
+| case-3 | Primary MISMATCH (exit 1). With requested diagnostic, successful bound sender-document reload and unchanged revision, reloadDiagnostic={reloadVerdict: PASS, storageIllusionSuspected: true}. No reloadReason. Recipient replay remains the primary comparison. |
+| case-4 | Zero link and html AST tokens. allowPaths=[] suppresses public URLs; report JSON punctuation is numeric-entity encoded. Markdown walks recursive tokens and rejects unexpected links, HTML, or images. |
+| case-5 | Required pre-lock disposition: INCOMPLETE/invalid_contract, cliExportStatus=failed, cliExportError.code=EXPORT_TARGET_REJECTED, target=<redacted-export-target>, exit 2. inspectPath walks every ancestor and delegates POSIX metadata validation; Stage 1 rejects before configuration load, lock or browser run. The actual POSIX permission predicate resides outside the blinded file list. |
+
+Evidence: check.ts (preconditions, revision parity, reload isolation); modeA.ts and replay.ts (settled snapshots); reporters.ts (raw-state comparison, disclosure, Markdown token guard); contract.ts and errors.ts (closed schemas/outcomes); checkCommand.ts and pathTrust.ts (preflight/exit mapping). Requirements: context-isolation-replay (control mismatch, shared-ID relative order), fidelity-diagnostics (bound reload and CLI outcomes), safe-reporting-and-export (redaction, AST safety, blanket writable ancestor ban).
+
+Edge findings / escalation:
+- Accepted scope qualifications: counts and orderMismatch require publishableCount=true; all four ID arrays require every observed ID approved, otherwise arrays are null. Control values and keys require separate approvals; raw-state matched flags survive redaction. Case 1 assumes the spec-defined two-to-seven expansion; row counts alone cannot identify exact set membership.
+- Accepted reload distinction: only expectShareable with diagnoseStorageIllusion enabled reloads the original sender document. A reload of a clean recipient is insufficient to establish this diagnostic.
+- Rejected candidate defects: equal counts do not establish row equality; a successful reload cannot upgrade primary mismatch; entity-encoded Markdown labels cannot create approved URL links; a private child does not exempt a writable ancestor under the spec. Escalate a demonstrated deviation in raw comparison, primary verdict, recursive AST safety, or pre-lock path rejection to a regression test and minimal fix before claiming completion.
+- Blinded limitation: compareIds, redactPublicUrl and posixMetadata implementations are delegated outside the allowed files; dispositions use their specified contracts and visible call paths.
+- **0 blocking defects** established within the blinded scope. No behavioral changes required.
+- Reviewed candidate SHA: `17a93f77c073c461973bae9fa0bef34918678d99`.
+- Post-disposition source confirmation: compareIds computes set differences and shared relative order; redactPublicUrl rejects every path with an empty allowlist; posixMetadata rejects any group/world-writable entry, including sticky ancestors. All three confirm the blinded predictions.
+- Verification: `npm test` passed (198 passed, 33 skipped, 8/8 suites), including the cold standalone export regression; `npm run typecheck` passed; strict OpenSpec validation passed 1/1. No behavioral change triggered another cold-install RC gate. POSIX-only runtime validation remains supported by the recorded Stage 5.1 Linux evidence; this review ran on Windows.
 
 ## Stage 7 — Release and maintainer retention
 - Date: TBD
