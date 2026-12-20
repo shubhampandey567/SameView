@@ -13,18 +13,17 @@ RomM issue [#3324](https://github.com/rommapp/romm/issues/3324) exposed how shar
 - **Live Demo:** [https://shubhampandey567.github.io/SameView/](https://shubhampandey567.github.io/SameView/)
 - **Agent Governance:** [`AGENTS.md`](AGENTS.md) · [`docs/evidence/DECISION_LEDGER.md`](docs/evidence/DECISION_LEDGER.md)
 
-## Stage 1–8 Lifecycle & Verification
+## Verification Summary
 
-| Stage | Lifecycle | Verified evidence |
-|---|---|---|
-| 1 | Understand | RomM `#3324` anchor and repository governance |
-| 2 | Measure | Pinned fixtures; Decision 4 oracle: **105/105** |
-| 3 | Build | **200** active Vitest tests; **33** platform skips |
-| 4 | Harden and demonstrate | **74** Playwright E2E checks |
-| 5 | Prove | Cold-install smoke: **29.748s** |
-| 6 | Review | **0** blocking review defects |
-| 7 | Release | **v0.1.0** tag |
-| 8 | Automate | Scheduled CI evidence drift audit |
+| Check | Result |
+|---|---|
+| Unit & integration (`npm test`) | **200** passed, **33** platform-gated skips |
+| End-to-end browser (`npx playwright test`) | **74** passed |
+| External oracle (`sameview-oracle`) | **105/105** passed (zero retries) |
+| Cold-install smoke | **29.748s** |
+| Blinded review | **0** blocking defects |
+| Release | **`v0.1.0`** tag & GitHub release |
+| Drift audit | Scheduled daily CI manifest check |
 
 ## Quickstart
 
@@ -41,4 +40,4 @@ The canonical consumer configuration is [`examples/basic/sameview.config.json`](
 
 ## Published status
 
-The public GitHub repository ([`shubhampandey567/SameView`](https://github.com/shubhampandey567/SameView)), `v0.1.0` tag, and live GitHub Pages demo are published. Vercel returned an HTTP 402 fair-use block. npm publish, hosted 30x oracle CI (pending `SAMEVIEW_ORACLE_REPOSITORY`), and Task 2.3 human maintainer trials remain open.
+The public GitHub repository ([`shubhampandey567/SameView`](https://github.com/shubhampandey567/SameView)), `v0.1.0` tag, and live GitHub Pages demo are published. Vercel returned an HTTP 402 fair-use block. npm publish, hosted 30x oracle CI (pending `SAMEVIEW_ORACLE_REPOSITORY`), and external maintainer trials remain open.
