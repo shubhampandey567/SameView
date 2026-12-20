@@ -11,7 +11,6 @@ RomM issue [#3324](https://github.com/rommapp/romm/issues/3324) exposed how shar
 ## Links
 
 - **Live Demo:** [https://shubhampandey567.github.io/SameView/](https://shubhampandey567.github.io/SameView/)
-- **Codex Evidence Pack:** [`CODEX_EVIDENCE_PACK.md`](CODEX_EVIDENCE_PACK.md)
 - **Agent Governance:** [`AGENTS.md`](AGENTS.md) · [`docs/evidence/DECISION_LEDGER.md`](docs/evidence/DECISION_LEDGER.md)
 
 ## Stage 1–8 Lifecycle & Verification
